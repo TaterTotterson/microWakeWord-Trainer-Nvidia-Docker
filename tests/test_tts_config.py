@@ -4,6 +4,7 @@ import unittest
 
 from tts_config import (
     ENGINE_MOSS,
+    ENGINE_POCKET,
     ENGINE_OMNIVOICE,
     ENGINE_PIPER,
     ENGINE_QWEN3,
@@ -20,21 +21,21 @@ class TtsConfigTests(unittest.TestCase):
     def test_recommended_languages_use_all_modern_engines(self) -> None:
         self.assertEqual(
             engines_for_language("en", "modern"),
-            [ENGINE_OMNIVOICE, ENGINE_QWEN3, ENGINE_MOSS],
+            [ENGINE_QWEN3, ENGINE_POCKET],
         )
         self.assertEqual(
             quality_for_engines(engines_for_language("fr", "modern")),
             "recommended",
         )
 
-    def test_broad_language_coverage_routes_through_omnivoice(self) -> None:
-        self.assertEqual(engines_for_language("zu", "modern"), [ENGINE_OMNIVOICE])
+    def test_retired_provider_languages_have_no_modern_route(self) -> None:
+        self.assertEqual(engines_for_language("zu", "modern"), [])
         self.assertEqual(quality_for_engines([ENGINE_OMNIVOICE]), "experimental")
 
     def test_hybrid_and_legacy_modes_require_available_piper(self) -> None:
         self.assertEqual(
             engines_for_language("en", "hybrid", piper_available=True),
-            [ENGINE_OMNIVOICE, ENGINE_QWEN3, ENGINE_MOSS, ENGINE_PIPER],
+            [ENGINE_QWEN3, ENGINE_POCKET, ENGINE_PIPER],
         )
         self.assertEqual(engines_for_language("en", "piper"), [])
         self.assertEqual(
@@ -49,7 +50,7 @@ class TtsConfigTests(unittest.TestCase):
         )
         self.assertEqual(sum(distribute_samples(50000, ["a", "b", "c"]).values()), 50000)
 
-    def test_invalid_mode_falls_back_to_four_provider_route(self) -> None:
+    def test_invalid_mode_falls_back_to_hybrid_route(self) -> None:
         self.assertEqual(normalize_tts_mode("unknown"), "hybrid")
 
     def test_english_accent_aliases_and_non_english_fallback(self) -> None:

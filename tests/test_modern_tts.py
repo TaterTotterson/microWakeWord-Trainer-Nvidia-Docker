@@ -62,7 +62,7 @@ class ModernTtsTests(unittest.TestCase):
     def test_direct_generator_uses_one_wake_phrase(self) -> None:
         self.assertEqual(generator_module.reference_text("hey tater"), "hey tater.")
         self.assertEqual(generator_module.reference_text("hey tater!"), "hey tater.")
-        self.assertIn("four-provider-direct-corpus", generator_module.GENERATOR_VERSION)
+        self.assertIn("qwen-pocket-direct-corpus", generator_module.GENERATOR_VERSION)
         self.assertIn("safe-limits", generator_module.GENERATOR_VERSION)
 
     def test_omnivoice_uses_upstream_sampling_defaults(self) -> None:
@@ -422,14 +422,14 @@ class ModernTtsTests(unittest.TestCase):
                 catalog = {item["code"]: item for item in trainer._available_languages()}
 
         self.assertEqual(catalog["en"]["quality"], "recommended")
-        self.assertEqual(catalog["en"]["engines"], ["omnivoice", "qwen3", "moss"])
-        self.assertEqual(catalog["zu"]["quality"], "experimental")
-        self.assertEqual(catalog["zu"]["engines"], ["omnivoice"])
+        self.assertEqual(catalog["en"]["engines"], ["qwen3", "pocket"])
+        self.assertNotIn("zu", catalog)
+        self.assertEqual(catalog["ja"]["engines"], ["qwen3"])
 
     @unittest.skipIf(trainer is None, "trainer server dependencies are not installed")
     def test_server_resolves_unavailable_tts_modes_safely(self) -> None:
         languages = [
-            {"code": "en", "engines": ["omnivoice", "qwen3", "moss"]},
+            {"code": "en", "engines": ["qwen3", "pocket"]},
             {"code": "legacy", "engines": ["piper"]},
         ]
         self.assertEqual(
@@ -461,7 +461,7 @@ class ModernTtsTests(unittest.TestCase):
             self.assertEqual(instance.spoken_phrase, "hey tater")
             self.assertEqual(instance.reference_text, "hey tater.")
             self.assertEqual(instance.voice_bank_dir.name, generator_module.phrase_key("hey tater"))
-            self.assertEqual(instance.engines(), ["omnivoice", "qwen3", "moss"])
+            self.assertEqual(instance.engines(), ["qwen3", "pocket"])
             self.assertEqual(sum(generator_module.distribute_samples(101, instance.engines()).values()), 101)
 
             model = data_dir / "tools" / "piper-sample-generator" / "models" / "en_US-libritts_r-medium.pt"
@@ -626,14 +626,14 @@ class ModernTtsTests(unittest.TestCase):
             self.assertTrue((output_dir / ".generation_manifest.json").is_file())
             self.assertTrue(instance.cache_hit())
 
-    def test_final_recovery_avoids_moss_and_reaches_exact_sample_count(self) -> None:
+    def test_final_recovery_uses_active_providers_and_reaches_exact_sample_count(self) -> None:
         class RecoveryGenerator(generator_module.Generator):
             def __init__(self, args):
                 super().__init__(args)
                 self.generation_calls = []
 
             def engines(self):
-                return [generator_module.ENGINE_QWEN3, generator_module.ENGINE_MOSS]
+                return [generator_module.ENGINE_QWEN3, generator_module.ENGINE_POCKET]
 
             def generate_direct_engine(self, engine, count, reference_paths, prefix=""):
                 self.generation_calls.append((engine, prefix, count))
@@ -650,7 +650,7 @@ class ModernTtsTests(unittest.TestCase):
                 source = paths[0].parent.name if paths else ""
                 if source == "qwen3_main":
                     accepted_count = limit
-                elif source == "moss_main":
+                elif source == "pocket_main":
                     accepted_count = max(0, limit - 1)
                 elif "recovery" in source:
                     accepted_count = limit
@@ -785,7 +785,7 @@ class ModernTtsTests(unittest.TestCase):
         store = (REPO_ROOT / "frontend" / "src" / "trainerStore.ts").read_text(encoding="utf-8")
         self.assertIn('v-model="trainer.ttsMode"', ui)
         self.assertIn("tts_mode: trainer.ttsMode", store)
-        self.assertIn("OmniVoice", store)
+        self.assertIn("Pocket TTS", store)
 
 
 if __name__ == "__main__":

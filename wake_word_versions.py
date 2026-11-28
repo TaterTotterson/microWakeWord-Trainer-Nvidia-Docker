@@ -180,21 +180,6 @@ def version_json(data_dir: Path, safe_word: str, run_id: str, filename: str) -> 
     return read_json(artifact_path(data_dir, safe_word, run_id, filename))
 
 
-def pin_json_artifacts(value: Any, artifact_base: str) -> Any:
-    """Keep every model referenced by a JSON URL on that same immutable run."""
-    if isinstance(value, dict):
-        return {
-            key: f"{artifact_base.rstrip('/')}/{quote(item)}"
-            if key in {"model", "file", "metadata"} and isinstance(item, str) and item
-            and Path(item).name == item and ":" not in item and "\\" not in item
-            else pin_json_artifacts(item, artifact_base)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [pin_json_artifacts(item, artifact_base) for item in value]
-    return value
-
-
 def publish_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: str) -> dict[str, Any]:
     """Validate everything before replacing files; roll back failed publication."""
     run, _ = validate_version(data_dir, safe_word, run_id)

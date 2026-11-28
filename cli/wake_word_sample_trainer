@@ -324,6 +324,20 @@ else
   sed -i -e "/__GENERATED_NEGATIVE_FEATURE_MARKER__/d" "${YAML_PATH}"
 fi
 
+# Reuse cached mined features in the ordinary training pass.
+mining_args=(
+  --cache-dir "${WORK_DIR}/mined_hard_negatives"
+  --phrase "${WAKE_WORD}" --language "${LANGUAGE}"
+  --positive-dir "${WORK_DIR}/wake_word_samples"
+  --download-root "${DATA_DIR}/auto_train_models"
+  --source-dir "${TRAINING_DS}/audioset_16k"
+  --source-dir "${TRAINING_DS}/fma_16k"
+  --source-dir "${TRAINING_DS}/chime_16k"
+)
+if [ "${BOUNDARY_ONLY:-false}" != "true" ]; then
+  "${PYTHON_BIN:-python}" "${PROGDIR}/../mww_hard_negatives.py" prepare "${mining_args[@]}" --training-config "${YAML_PATH}"
+fi
+
 echo "   Wrote training_parameters.yaml"
 if [ "${BOUNDARY_ONLY:-false}" != "true" ]; then
   rm -rf "${WORK_DIR}/trained_models/wakeword"
@@ -649,6 +663,7 @@ run_calibration() {
       --training-config "${WORK_DIR}/trained_models/wakeword/training_config.yaml" \
       --model "${model_path}" \
       --output "${output_path}" \
+      --include-near-misses --reuse-matching \
       --target-faph "${MWW_CALIBRATION_TARGET_FAPH:-0.25}" \
       --recall-margin "${MWW_CALIBRATION_RECALL_MARGIN:-0.005}" \
       --window-sizes "${MWW_CALIBRATION_WINDOW_SIZES:-5,6,7}" \
@@ -677,6 +692,19 @@ else
     echo "⚠️  Detector calibration failed; packaging with default detector settings."
     rm -f "${calibration_path}" || :
   fi
+
+# Preserve existing low-recall recovery without stacking two extra training
+# rounds. Those runs still collect/cache negatives for ordinary future training.
+mining_refinement_args=()
+if [ -f "${calibration_path}" ] && calibration_needs_corrective_training "${calibration_path}"; then
+  mining_refinement_args+=(--mine-only)
+fi
+"${PYTHON_BIN:-python}" "${PROGDIR}/../mww_hard_negatives.py" refine "${mining_args[@]}" "${mining_refinement_args[@]}" \
+    --training-config "${WORK_DIR}/trained_models/wakeword/training_config.yaml" \
+    --model "${source_path}"
+if run_calibration "${source_path}" "${calibration_path}"; then
+  echo "✅ Final detector calibration complete."
+fi
 
 CANDIDATE_DIR="${WORK_DIR}/trained_models/mww_candidates"
 CANDIDATE_REPORT="${CANDIDATE_DIR}/selection.json"
@@ -927,6 +955,8 @@ meta = {
         "ambient_dataset": evaluation.get("ambient_dataset"),
         "positive_tracks": evaluation.get("positive_tracks"),
         "ambient_tracks": evaluation.get("ambient_tracks"),
+        "near_miss_false_accept_rate": selected_metrics.get("near_miss_false_accept_rate"),
+        "near_miss_tracks": evaluation.get("near_miss_tracks", 0),
         "generated_at": calibration.get("generated_at"),
     },
 }

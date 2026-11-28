@@ -5,6 +5,66 @@
 Detailed recording, training, model-file, and development reference. Run shell
 commands from the repository root unless a section says otherwise.
 
+## Balanced English voices on NVIDIA
+
+English modern/hybrid generation targets **25% younger children, 25% older
+children, 10% teenagers, and 40% adults**, counted after quality checks. The first
+run downloads pinned JIBO Kids and SpeechOcean762 releases (about 3 GB) and curates
+complete, transcript-paired voice references. Both audio releases list CC BY 4.0;
+checksums, transcripts, attribution, and selected clips stay in `/data/child-voices/`.
+This shared cache is reused across wake phrases and excluded from Docker builds.
+Use **Data & storage → Child voice reference datasets** to remove it when needed.
+
+JIBO supplies younger children using released child-utterance timestamps in the
+explanation tasks; its 4–7 band is approximate and grade based. SpeechOcean uses
+released speaker ages and supplies English recordings from Mandarin speakers.
+Up to three usable references per speaker are retained. These recordings condition
+voice cloning; original recordings are never labelled as positives for a custom
+wake phrase. Sources: [JIBO Kids](https://zenodo.org/records/19604408) and
+[SpeechOcean762](https://openslr.org/101/).
+
+Qwen Base uses CUDA and Pocket TTS uses CPU to clone references.
+Qwen VoiceDesign adds requested child/teen voices, targeting about 20% of those
+age groups. Multiple references, seeds, engines, speed changes of 0.94–1.06, and
+occasional pitch changes of +/-0.6 semitones add variation. Each final candidate
+gets acoustic and phrase checks after the transformations. Whisper uses CUDA when
+available, with CPU fallback; voice-activity and waveform checks also do CPU work.
+The log identifies the Whisper device and reports checking progress.
+
+Rejected clips are replaced within the same age group, with at most 18 refill
+rounds per group. Adult clips cannot fill a missing child quota. An unsuccessful
+generation leaves the previous accepted corpus in place. Age labels describe
+reference metadata or requested synthetic ages; generated age is not independently
+verified, and performance still needs testing with real child recordings.
+
+Generated positives, near-miss negatives, and boundary examples retain speaker
+metadata. MicroWakeWord keeps each source speaker in one training, validation,
+or test split, including clones by different engines. Boundary tails use the same
+split, and Piper's unlabelled catalog stays in training. The OWW/NWW companion
+trainers retain their existing split behavior; their scores do not establish a
+speaker-disjoint child evaluation.
+
+Inspect or prepare references without loading TTS models:
+
+```bash
+python3 /root/mww-scripts/cli/child_voice_data.py --data-dir /data --status
+python3 /root/mww-scripts/cli/child_voice_data.py --data-dir /data
+```
+
+Preview the mix without downloading datasets or models:
+
+```bash
+python3 /root/mww-scripts/cli/tts_generate_samples.py "hey tater" \
+  --data-dir /data --output-dir /data/work/child-voice-smoke --samples 40 --dry-run
+```
+
+Remove `--dry-run` to generate a pilot on NVIDIA hardware. Set
+`MWW_CHILD_VOICE_MIX=off` before starting the server or use
+`train_wake_word --child-voice-mix=off "hey tater"` to disable age quotas.
+Non-English generation uses the available Qwen/Pocket/Piper route; Piper-only remains unchanged.
+Cache signatures include the age policy, and existing MicroWakeWord feature
+caches rebuild once to apply the speaker splits.
+
 ## Captured Audio Workflow
 
 To collect samples from a sat, point its trainer feedback setting at this app. Tater Native satellites use their settings in Tater or the Home Assistant bridge. Audio uploads do not require the optional auto-training link. Older ESPHome satellites can still use their device entities.
@@ -101,6 +161,13 @@ After a word has at least one detector bundle, **Retrain boundary only** rebuild
 train_wake_word --data-dir /data --boundary-only "hey tater"
 ```
 
+Published bundles and ESPHome manifests retain bare sibling artifact filenames,
+including the boundary model. Stable JSON links issue a non-cacheable HTTP 307
+redirect to the selected immutable run, so consumers resolve every model against
+that same run. This preserves the Home Assistant and Echo filename contract
+without mixing model versions during a download. Existing saved models do not
+need retraining for this publishing fix.
+
 Boundary-only mode requires the retained detector training config from an earlier full MicroWakeWord run.
 
 Reviewed negative samples are converted into `/data/work/reviewed_negative_features/` and inserted into the training YAML as a hard-negative feature set when present.
@@ -141,21 +208,84 @@ The auto-training link is optional. Local review and training can be used withou
 
 ## Language Support
 
-The language picker is built from OmniVoice's live catalog (currently more than 600 languages), with a bundled common-language fallback for offline startup. Languages covered by Qwen3-TTS and MOSS-TTS-Nano are automatically marked `Recommended`; OmniVoice-only languages are marked `Experimental` so lower-resource coverage is not presented as equal quality.
+The language picker lists Qwen3-TTS, Pocket TTS, and available Piper voices.
 
-The selected code is sent directly to the supporting model. Model downloads happen only when a language is used, and the Hugging Face cache is persisted under `/data/.cache/huggingface`. The fetched language catalog is cached under `/data/.cache/omnivoice_languages.json`.
+- Qwen3-TTS supports Chinese, English, Japanese, Korean, German, French, Russian, Portuguese, Spanish, and Italian.
+- Pocket TTS 4.0.1 clones references for English, French, German, Italian, Portuguese, and Spanish. The English balanced mix uses the JIBO/SpeechOcean pool; other languages use accepted Qwen/Piper carriers.
+- OmniVoice and MOSS are retired from generation, including refill and recovery attempts. Their cached environments remain visible under data cleanup.
+- Qwen VoiceDesign creates fresh voice conditions; Qwen Base and Pocket clone reference speakers. Variations retain the source speaker identity and split. Pocket caches reference states by audio content and language.
+- Final balanced clips still pass acoustic, VAD, and Whisper phrase checks after pitch/tempo changes. Missing child quotas are refilled within the same age group.
 
-### TTS modes
+Pocket runs on CPU with two threads by default (`MWW_POCKET_THREADS` overrides this); Qwen uses CUDA. Separate environments keep Pocket's NumPy/PyTorch packages away from TensorFlow training. Models download into the selected data folder on first use.
 
-- `Four-provider ensemble` is the default. It uses OmniVoice for every catalog language, adds Qwen3-TTS and MOSS-TTS-Nano where supported, and adds Piper when a compatible model exists.
-- `Modern only` uses the multilingual providers without Piper.
-- `Piper only` preserves the previous generator as an explicit legacy fallback.
+Pocket cloning requires access to [kyutai/pocket-tts](https://huggingface.co/kyutai/pocket-tts). Accept the model conditions and provide `HF_TOKEN` or an existing Hugging Face login. The trainer preserves an existing login path while keeping model downloads in its own cache. A model without cloning support fails explicitly; it cannot silently replace a child reference with an adult preset.
 
-Where a Piper voice is unavailable, the default route automatically continues with the modern providers.
+`Qwen + Pocket + Piper` uses Piper when a compatible model exists. `Modern only` uses Qwen/Pocket for supported languages. `Piper only` preserves the legacy comparison route. Languages formerly supplied only by OmniVoice/MOSS now require Piper; the picker reflects the available route. The provider-policy change invalidates old modern corpora and derived features while retaining reusable reference datasets and model downloads.
 
-Qwen, OmniVoice, and Piper now generate final corpus candidates directly instead of cloning a 128-profile bank. Qwen provides 18,750 balanced voice conditions before an instruction repeats, and Piper uses every speaker in its installed model. MOSS Nano is clone-only, so each MOSS take uses a different already-accepted direct take as its carrier rather than cycling a small bank.
+Reference-audio QA uses eight CPU workers on Apple Silicon Macs with at least
+24 CPU cores, capped at 24 compute threads in total. Other CPUs use up to four
+workers as their core count allows; CUDA keeps one worker by default. Each worker
+has a separate VAD instance, with the same Whisper model, decoding options, and safety limits.
+`MWW_TTS_QA_WORKERS=1` restores serial checking. A running check keeps its original
+settings; later batches pick up an updated checker without restarting training.
 
-Every generated file is normalized to `16 kHz / mono / 16-bit PCM WAV` and rejected if it contains static, broadband/high-frequency noise, silence, clipping, excessive duration/rambling, or an exact duplicate. A generation manifest records the planned and accepted provider counts and the applied safety limits.
+## Automatic false-wake refinement
+
+Full MicroWakeWord runs enable one bounded hard-negative mining pass. The first
+pass scans existing prepared AudioSet, FMA, and CHiME WAVs, using the trained
+candidate to locate false-trigger excerpts. Only confidently transcribed speech
+that does not contain the wake phrase or a close transcription is accepted.
+Uncertain/empty transcriptions are discarded, and raw source paths, timestamps,
+scores, transcripts, and checksums are kept for auditing. This is conservative
+label checking, not a guarantee that speech recognition is infallible.
+
+The default limits are two hours of scanned audio, ten minutes of scanning wall
+time, 256 candidates, 128 accepted clips (at most two per source file), and one
+4,000-step refinement at a lower learning rate. Verification and refinement also
+have timeouts. Fewer than 16 accepted clips skips the extra training pass. A baseline with
+at least 90% validation recall and no observed validation false wakes also skips
+extra training; verified examples remain cached for the next ordinary run.
+Only the additional negative features are built; positive TTS and augmented
+feature caches remain reusable. This pass applies to MWW, not OWW/NWW. When existing low-recall recovery is
+needed, mining only collects the cache; the existing corrective pass runs instead
+of an additional mining refinement, so two extra training rounds are not stacked.
+
+Mined clips are training-only. Both models are compared on the same validation
+positives, ambient recordings, and explicit hard negatives. A refined model is
+selected only if a measured false-wake metric improves, none of those false-wake
+metrics worsen, and aggregate recall falls by no more than 0.5 percentage points.
+When speaker metadata is available, up to 50 clean validation clips per age group
+are checked too; a decline exceeding one percentage point retains the baseline.
+Testing data cannot authorize candidate replacement. Failure retains the base model.
+
+Threshold calibration now includes held-out generated near-miss and reviewed
+negative features (up to 256 from each source). Per-clip false accepts on these
+selected examples are reported separately from ambient false accepts per hour.
+Calibration preserves recall before choosing false-accept tiers, so a threshold
+that disables wake detection cannot win merely by producing zero false accepts.
+Boundary-only training does not run mining.
+
+Calibration, mining, and age-group checks start each independent recording with
+a fresh TFLite interpreter, including its internal resource state. Streaming
+chunks within one recording retain state. The reset-policy change invalidates
+older calibration and mining caches; generated TTS and positive features are reused.
+
+Verified negatives and features are cached per wake word under
+`mined_hard_negatives` in its training workspace. Unchanged source inventory,
+phrase, language, and mining policy reuse them in ordinary training; no repeated
+scan/refinement is performed. A changed base model alone does not invalidate
+this data cache. Use **Data & storage → Automatically mined hard negatives** to
+clear the cache for a fresh scan. Available overrides:
+
+- `MWW_HARD_NEGATIVE_MINING=0` disables mining and its cached feature provider.
+- `MWW_MINING_MAX_HOURS` defaults to `2`.
+- `MWW_MINING_MAX_SCAN_SECONDS` defaults to `600`.
+- `MWW_MINING_STEPS` defaults to `4000`.
+
+The existing background library also supports augmentation; it is not a new,
+independent final benchmark. Improvement on this validation data does not promise
+a particular reduction in live false wakes. An untouched replay set remains a
+useful separate follow-up.
 
 ## Dataset Behavior
 
@@ -168,7 +298,7 @@ The first training run downloads and prepares missing training assets into `/dat
 - the Python training environment
 - generated samples and augmented feature caches
 
-The three modern engines deliberately use separate environments under `/data/tts-envs/`; their required PyTorch and Transformers versions conflict with one another and with the trainer environment. Model weights can require many gigabytes, so allow extra disk space and time on the first run. After the assets are prepared, later runs reuse the local copies unless the mounted `/data` contents are deleted.
+The two modern engines use separate environments under `/data/tts-envs/`; their required PyTorch and Transformers versions conflict with one another and with the trainer environment. Model weights can require many gigabytes, so allow extra disk space and time on the first run. After the assets are prepared, later runs reuse the local copies unless the mounted `/data` contents are deleted.
 
 ## Output Files
 
@@ -280,7 +410,6 @@ Built on top of:
 
 - [microWakeWord](https://github.com/kahrendt/microWakeWord)
 - [piper-sample-generator](https://github.com/rhasspy/piper-sample-generator)
-- [OmniVoice](https://github.com/k2-fsa/OmniVoice)
 - [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)
-- [MOSS-TTS-Nano](https://github.com/OpenMOSS/MOSS-TTS-Nano)
+- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts)
 - [tensorflow-blackwell-python313](https://github.com/chivitiH/tensorflow-blackwell-python313) for the optional RTX 50-series / Blackwell image

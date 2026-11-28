@@ -5,3 +5,4 @@ trim_history/
 frontend/node_modules/
 __pycache__/
 *.py[cod]
+child-voices/

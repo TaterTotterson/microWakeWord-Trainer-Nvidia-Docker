@@ -34,7 +34,7 @@ from urllib.error import HTTPError
 from urllib.request import Request as URLRequest, urlopen
 
 from fastapi import FastAPI, UploadFile, File, Form, Header, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -44,6 +44,8 @@ from tts_config import (
     DEFAULT_ENGLISH_ACCENT,
     DEFAULT_TTS_MODE,
     ENGINE_MOSS,
+    ENGINE_POCKET,
+    POCKET_LANGUAGES,
     ENGINE_OMNIVOICE,
     ENGINE_PIPER,
     ENGINE_QWEN3,
@@ -77,11 +79,12 @@ from wake_bundle import (
     publish_wake_boundary,
 )
 from training_summary import build_training_summary, training_summary_log_lines
+from training_overview import OverviewReader
 from training_progress import iter_progress_lines, parse_progress_line
+from voice_mix import normalize_child_voice_mix
 from wake_word_library import active_word, activate_word, list_words, record_run, word_history
 from wake_word_versions import (
     artifact_path as version_artifact_path,
-    pin_json_artifacts,
     publish_version,
     published_run_id,
     run_directory as version_run_directory,
@@ -165,6 +168,7 @@ TRAIN_CMD = os.environ.get(
 )
 DEFAULT_LANGUAGE = os.environ.get("MWW_LANGUAGE", "en")
 DEFAULT_SERVER_TTS_MODE = normalize_tts_mode(os.environ.get("MWW_TTS_MODE", DEFAULT_TTS_MODE))
+DEFAULT_SERVER_CHILD_VOICE_MIX = normalize_child_voice_mix(os.environ.get("MWW_CHILD_VOICE_MIX", "balanced"))
 DEFAULT_SERVER_ENGLISH_ACCENT = normalize_english_accent(
     os.environ.get("MWW_ENGLISH_ACCENT", DEFAULT_ENGLISH_ACCENT),
     DEFAULT_LANGUAGE,
@@ -396,15 +400,18 @@ def _managed_data_registry() -> List[Dict[str, Any]]:
         {"id": "chime_16k", "label": "CHiME 16 kHz training audio", "category": "Downloaded training datasets", "description": "Prepared CHiME noise used for augmentation.", "paths": [training_data_dir / "chime_16k"], "rebuild_note": redownload},
         {"id": "dataset_downloads", "label": "Dataset archives and markers", "category": "Downloaded training datasets", "description": "Downloaded archives and preparation markers retained by dataset setup.", "paths": [training_data_dir / "downloads"], "rebuild_note": redownload},
 
-        {"id": "omnivoice_environment", "label": "OmniVoice engine", "category": "Voice and speech models", "description": "The isolated OmniVoice runtime and installed packages.", "paths": [DATA_DIR / "tts-envs" / "omnivoice"], "rebuild_note": redownload},
+        {"id": "omnivoice_environment", "label": "Legacy OmniVoice engine", "category": "Voice and speech models", "description": "The isolated OmniVoice runtime and installed packages.", "paths": [DATA_DIR / "tts-envs" / "omnivoice"], "rebuild_note": redownload},
         {"id": "qwen_environment", "label": "Qwen3-TTS engine", "category": "Voice and speech models", "description": "The isolated Qwen3-TTS runtime and installed packages.", "paths": [DATA_DIR / "tts-envs" / "qwen3"], "rebuild_note": redownload},
-        {"id": "moss_environment", "label": "MOSS-TTS engine", "category": "Voice and speech models", "description": "The isolated MOSS-TTS runtime and installed packages.", "paths": [DATA_DIR / "tts-envs" / "moss"], "rebuild_note": redownload},
+        {"id": "pocket_environment", "label": "Pocket TTS engine", "category": "Voice and speech models", "description": "The isolated Pocket TTS CPU voice-cloning runtime.", "paths": [DATA_DIR / "tts-envs" / "pocket"], "rebuild_note": redownload},
+        {"id": "moss_environment", "label": "Legacy MOSS-TTS engine", "category": "Voice and speech models", "description": "The isolated MOSS-TTS runtime and installed packages.", "paths": [DATA_DIR / "tts-envs" / "moss"], "rebuild_note": redownload},
         {"id": "tts_model_cache", "label": "TTS model downloads", "category": "Voice and speech models", "description": "Hugging Face model weights shared by the modern TTS providers.", "paths": [DATA_DIR / ".cache" / "huggingface"], "rebuild_note": redownload},
+        {"id": "mined_hard_negatives", "label": "Automatically mined hard negatives", "category": "Generated training data", "description": "Verified false-trigger excerpts, features, and mining reports. Deleting these allows one fresh bounded mining pass.", "paths": [work_dir / "mined_hard_negatives", work_dir / "mined_hard_negatives.building"], "rebuild_note": rebuild},
+        {"id": "child_voice_datasets", "label": "Child voice reference datasets", "category": "Downloaded training datasets", "description": "JIBO and SpeechOcean recordings, curated voice references, transcripts, and attribution used for the balanced English voice mix.", "paths": [DATA_DIR / "child-voices"], "rebuild_note": redownload},
         {"id": "piper_models", "label": "Piper voice models", "category": "Voice and speech models", "description": "Downloaded Piper model weights used by hybrid and legacy generation.", "paths": [PIPER_ROOT / "models"], "rebuild_note": redownload},
         {"id": "piper_voices", "label": "Additional Piper voices", "category": "Voice and speech models", "description": "Language-specific Piper voices selected by the trainer.", "paths": [PIPER_VOICES_DIR], "rebuild_note": redownload},
         {"id": "stt_models", "label": "Auto-training STT models", "category": "Voice and speech models", "description": "Whisper and Parakeet speech-recognition model downloads.", "paths": [AUTO_TRAIN_MODEL_DIR], "rebuild_note": redownload},
         {"id": "provider_catalogs", "label": "Voice-provider catalogs", "category": "Voice and speech models", "description": "Cached OmniVoice language and Piper voice listings.", "paths": [OMNIVOICE_CATALOG_CACHE_FILE, PIPER_CATALOG_CACHE_FILE], "rebuild_note": redownload},
-        {"id": "voice_bank", "label": "Legacy voice-bank references", "category": "Voice and speech models", "description": "Reference clips left by older voice-bank generation runs.", "paths": [DATA_DIR / "voice-bank"], "rebuild_note": rebuild},
+        {"id": "voice_bank", "label": "Cached voice references and Pocket states", "category": "Voice and speech models", "description": "Reusable Pocket voice states and reference clips from older generation runs.", "paths": [DATA_DIR / "voice-bank"], "rebuild_note": rebuild},
 
         {"id": "training_workspace", "label": "Model training workspace", "category": "Training results", "description": "Checkpoints, logs, and intermediate files from the latest model run.", "paths": [work_dir / "trained_models"], "rebuild_note": rebuild},
         {"id": "training_archives", "label": "Completed training archives", "category": "Training results", "description": "Timestamped final models and detailed logs from completed runs.", "paths": [DATA_DIR / "output"], "rebuild_note": "These historical results cannot be restored automatically."},
@@ -2345,33 +2352,14 @@ def _load_piper_catalog() -> Dict[str, Any] | None:
 
 def _available_languages() -> List[Dict[str, Any]]:
     languages: Dict[str, Dict[str, Any]] = {}
-    omnivoice_catalog = _load_omnivoice_catalog()
-
-    for code, metadata in omnivoice_catalog.items():
-        if not isinstance(metadata, dict):
-            continue
-        _register_language(
-            languages,
-            family=code,
-            name=str(metadata.get("name") or code.upper()),
-            count=0,
-            engine=ENGINE_OMNIVOICE,
-        )
-
-    for alias, catalog_code in OMNIVOICE_LANGUAGE_ALIASES.items():
-        metadata = omnivoice_catalog.get(catalog_code) or {}
-        _register_language(
-            languages,
-            family=alias,
-            name=COMMON_OMNIVOICE_LANGUAGES.get(alias, str(metadata.get("name") or alias.upper())),
-            count=0,
-            engine=ENGINE_OMNIVOICE,
-        )
-
     for code, name in QWEN_LANGUAGES.items():
-        _register_language(languages, family=code, name=name, count=0, engine=ENGINE_QWEN3)
-    for code, name in MOSS_LANGUAGES.items():
-        _register_language(languages, family=code, name=name, count=0, engine=ENGINE_MOSS)
+        _register_language(
+            languages, family=code, name=name, count=0, engine=ENGINE_QWEN3
+        )
+    for code, name in POCKET_LANGUAGES.items():
+        _register_language(
+            languages, family=code, name=name, count=0, engine=ENGINE_POCKET
+        )
 
     piper_english_model = PIPER_ROOT / "models" / "en_US-libritts_r-medium.pt"
     if piper_english_model.is_file():
@@ -2425,14 +2413,10 @@ def _available_languages() -> List[Dict[str, Any]]:
             engine=ENGINE_PIPER,
         )
 
-    if "en" not in languages:
-        _register_language(languages, family="en", name="English", count=0, engine=ENGINE_OMNIVOICE)
-
-    engine_order = (ENGINE_OMNIVOICE, ENGINE_QWEN3, ENGINE_MOSS, ENGINE_PIPER)
+    engine_order = (ENGINE_QWEN3, ENGINE_POCKET, ENGINE_PIPER)
     display_names = {
-        ENGINE_OMNIVOICE: "OmniVoice",
         ENGINE_QWEN3: "Qwen3",
-        ENGINE_MOSS: "MOSS",
+        ENGINE_POCKET: "Pocket TTS",
         ENGINE_PIPER: "Piper",
     }
     quality_labels = {
@@ -2442,9 +2426,13 @@ def _available_languages() -> List[Dict[str, Any]]:
         "legacy": "Legacy",
     }
     for entry in languages.values():
-        entry["engines"] = [engine for engine in engine_order if engine in entry["engines"]]
+        entry["engines"] = [
+            engine for engine in engine_order if engine in entry["engines"]
+        ]
         entry["quality"] = quality_for_engines(entry["engines"])
-        entry["engine_labels"] = [display_names[engine] for engine in entry["engines"]]
+        entry["engine_labels"] = [
+            display_names[engine] for engine in entry["engines"]
+        ]
         entry["label"] = (
             f"{entry['name']} ({entry['code']}) — "
             f"{quality_labels[entry['quality']]}"
@@ -2484,7 +2472,7 @@ def _resolve_tts_mode_for_language(
         {},
     )
     engines = set(entry.get("engines") or [])
-    has_modern = bool(engines.intersection({ENGINE_OMNIVOICE, ENGINE_QWEN3, ENGINE_MOSS}))
+    has_modern = bool(engines.intersection({ENGINE_QWEN3, ENGINE_POCKET}))
     has_piper = ENGINE_PIPER in engines
     if selected == "piper" and not has_piper:
         return "modern" if has_modern else selected
@@ -3752,7 +3740,7 @@ def _run_openwakeword_training(
         log=_append_train_log,
     )
     _append_train_log("")
-    _append_train_log("===== openWakeWord second-stage model =====")
+    _append_persistent_train_log(Path(log_path), "===== openWakeWord second-stage model =====")
     _append_train_log(f"→ Running: {' '.join(cmd)}")
     proc: subprocess.Popen | None = None
     try:
@@ -3830,7 +3818,7 @@ def _run_nanowakeword_training(*, phrase: str, safe_word: str, architecture: str
     )
     _append_train_log("")
     action = "candidate revalidation" if validate_existing else "model"
-    _append_train_log(f"===== NanoWakeWord {architecture.upper()} {action} =====")
+    _append_persistent_train_log(Path(log_path), f"===== NanoWakeWord {architecture.upper()} {action} =====")
     _append_train_log(f"→ Running: {' '.join(cmd)}")
     proc: subprocess.Popen | None = None
     try:
@@ -3886,6 +3874,7 @@ def _run_nanowakeword_validation_background(safe_word: str, phrase: str, archite
         STATE["training"].update(
             {"running": True, "exit_code": None, "log_lines": [], "safe_word": safe_word,
              "summary": None, "log_path": str(log_path),
+             "run_id": str(time.time_ns()), "selected_models": [f"nano_{architecture}"], "retry_only": True, "log_offset": 0,
              "progress": {
                  "stage": "nanowakeword",
                  "label": f"Preparing NanoWakeWord {architecture.upper()} validation",
@@ -3999,6 +3988,7 @@ def _run_training_background(
             STATE["training"]["log_lines"] = []
             STATE["training"]["safe_word"] = safe_word
             STATE["training"]["summary"] = None
+            STATE["training"].update(run_id=str(time.time_ns()), selected_models=selected_models, retry_only=False)
             STATE["training"]["progress"] = {
                 "stage": "starting",
                 "label": "Preparing training pipeline",
@@ -4013,6 +4003,7 @@ def _run_training_background(
             STATE["training"]["last_log_size"] = 0
             log_path = Path(str(DATA_DIR / "recorder_training.log"))
             STATE["training"]["log_path"] = str(log_path)
+            STATE["training"]["log_offset"] = log_path.stat().st_size if log_path.exists() else 0
 
     _append_train_log("================================================================================")
     _append_train_log("===== Nvidia Docker Training Run =====")
@@ -4052,6 +4043,7 @@ def _run_training_background(
             f"--language={language}",
             f"--english-accent={english_accent}",
             f"--tts-mode={tts_mode}",
+            f"--child-voice-mix={DEFAULT_SERVER_CHILD_VOICE_MIX}",
             f"--artifact-slug={safe_word}",
         ]
         if train_boundary_only:
@@ -4076,7 +4068,7 @@ def _run_training_background(
             *(["openWakeWord"] if train_openwakeword else []),
             *(f"NanoWakeWord {item.upper()}" for item in selected_nano),
         ]
-        _append_train_log(f"→ Selected models: {', '.join(selected_labels)}")
+        _append_persistent_train_log(log_path, f"→ Selected models: {', '.join(selected_labels)}")
         if removed_recorder_library_paths:
             _append_train_log(
                 "→ Isolated TensorFlow training from "
@@ -4470,6 +4462,7 @@ def start_session(payload: Dict[str, Any]):
         "personal_dir": str(PERSONAL_DIR),
         "data_dir": str(DATA_DIR),
         "reused_saved_data": bool(library_result.get("reused")),
+        "child_voice_mix": DEFAULT_SERVER_CHILD_VOICE_MIX,
     }
 
 
@@ -4504,6 +4497,7 @@ def stop_session():
     return {
         "ok": True,
         "session_stopped": had_session,
+        "child_voice_mix": DEFAULT_SERVER_CHILD_VOICE_MIX,
         "training_stopped": training_running,
         "raw_phrase": None,
         "safe_word": None,
@@ -4534,6 +4528,7 @@ def get_session():
         return {
             "ok": True,
             "raw_phrase": STATE["raw_phrase"],
+            "child_voice_mix": DEFAULT_SERVER_CHILD_VOICE_MIX,
             "safe_word": STATE["safe_word"],
             "language": current_language,
             "english_accent": current_english_accent,
@@ -5105,8 +5100,9 @@ def saved_wake_word_artifact(safe_word: str, run_id: str, filename: str, request
     try:
         headers = {"Cache-Control": "public, max-age=31536000, immutable"}
         if filename.endswith(".json"):
-            artifact_base = f"{_advertised_base_url(request)}/api/wake_word_library/{quote(safe_word)}/runs/{quote(run_id)}/artifacts"
-            return JSONResponse(pin_json_artifacts(version_json(DATA_DIR, safe_word, run_id, filename), artifact_base), headers=headers)
+            # Firmware resolves sibling filenames against this immutable URL.
+            # Rewriting them as URLs violates the wake-bundle contract.
+            return JSONResponse(version_json(DATA_DIR, safe_word, run_id, filename), headers=headers)
         path = version_artifact_path(DATA_DIR, safe_word, run_id, filename)
         return FileResponse(str(path), media_type="application/octet-stream", filename=path.name, headers=headers)
     except FileNotFoundError as error:
@@ -5143,8 +5139,8 @@ def trained_wake_word_artifact(filename: str, request: Request = None):
         ".pkl",
     }:
         return JSONResponse({"ok": False, "error": "Unsupported wake word artifact."}, status_code=400)
-    # Stable JSON URLs resolve through the last committed snapshot. Model
-    # URLs inside them remain pinned while a later run writes working artifacts.
+    # Redirect to the committed snapshot so sibling artifact filenames resolve
+    # against that same run, even if another version is published mid-download.
     suffix = next((item for item in (OWW_BUNDLE_SUFFIX, ESPHOME_MANIFEST_SUFFIX) if safe_filename.endswith(item)), "")
     if suffix:
         word = safe_filename[:-len(suffix)]
@@ -5152,7 +5148,8 @@ def trained_wake_word_artifact(filename: str, request: Request = None):
             run_id = published_run_id(DATA_DIR, TRAINED_WAKE_WORDS_DIR, word, prefer_committed=_publication_in_progress())
             if run_id:
                 base = f"{_advertised_base_url(request)}/api/wake_word_library/{quote(word)}/runs/{quote(run_id)}/artifacts"
-                return JSONResponse(pin_json_artifacts(version_json(DATA_DIR, word, run_id, safe_filename), base), headers={"Cache-Control": "no-store, max-age=0"})
+                version_json(DATA_DIR, word, run_id, safe_filename)
+                return RedirectResponse(f"{base}/{quote(safe_filename)}", status_code=307, headers={"Cache-Control": "no-store, max-age=0"})
         except (ValueError, FileNotFoundError):
             pass
     _sync_trained_wake_word_artifacts()
@@ -5275,6 +5272,16 @@ def train_now(payload: Dict[str, Any] = None):
         "train_boundary_only": train_boundary_only,
         "generated_negative_phrases": generated_negative_phrases,
     }
+
+
+_TRAINING_OVERVIEW = OverviewReader()
+
+
+@app.get("/api/training_overview")
+def training_overview_status():
+    with STATE_LOCK:
+        training = dict(STATE["training"])
+    return {"ok": True, "overview": _TRAINING_OVERVIEW.snapshot(DATA_DIR, training)}
 
 
 @app.get("/api/train_status")

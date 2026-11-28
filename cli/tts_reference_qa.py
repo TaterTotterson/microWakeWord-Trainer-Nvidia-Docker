@@ -4,8 +4,13 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+import platform
 import re
+import sys
+import threading
 import unicodedata
 import wave
 from difflib import SequenceMatcher
@@ -28,6 +33,9 @@ ACOUSTIC_LIMITS = {
         "maximum_spectral_flatness": 0.25,
         "maximum_high_frequency_ratio": 0.35,
         "maximum_zero_crossing_rate": 0.32,
+        # Clean Qwen voices occasionally miss Silero VAD while retaining a
+        # strongly harmonic speech spectrum.  This avoids rejecting those
+        # clips while still rejecting broadband static.
         "vad_bypass_flatness": 0.11,
     },
     "moss": {
@@ -39,6 +47,13 @@ ACOUSTIC_LIMITS = {
     },
     "piper": {
         "minimum_speech_ratio": 0.18,
+        "maximum_spectral_flatness": 0.22,
+        "maximum_high_frequency_ratio": 0.32,
+        "maximum_zero_crossing_rate": 0.30,
+        "vad_bypass_flatness": 0.10,
+    },
+    "pocket": {
+        "minimum_speech_ratio": 0.20,
         "maximum_spectral_flatness": 0.22,
         "maximum_high_frequency_ratio": 0.32,
         "maximum_zero_crossing_rate": 0.30,
@@ -256,6 +271,81 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _large_apple_cpu() -> bool:
+    return sys.platform == "darwin" and platform.machine() == "arm64" and (os.cpu_count() or 1) >= 24
+
+
+def qa_workers(device: str) -> int:
+    default = (8 if _large_apple_cpu() else min(4, max(1, (os.cpu_count() or 1) // 4))) if device == "cpu" else 1
+    value = int(os.environ.get("MWW_TTS_QA_WORKERS", str(default)))
+    if value < 1:
+        raise ValueError("MWW_TTS_QA_WORKERS must be positive")
+    return value
+
+
+def qa_cpu_threads(device: str, workers: int) -> int:
+    budget = min(24, os.cpu_count() or 1) if device == "cpu" and _large_apple_cpu() else (os.cpu_count() or 1)
+    return min(4, max(1, budget // workers))
+
+
+def check_entry(entry, vad_model, whisper_model, args, language, semantic_checked):
+    path = Path(entry["path"])
+    try:
+        detected_speech_ratio = speech_ratio(path, vad_model)
+        metrics = acoustic_metrics(path)
+    except Exception as error:
+        return {"id": entry["id"], "accepted": False,
+                "reason": f"speech_detection_failed: {error}", "transcript": "",
+                "similarity": 0.0, "speech_ratio": 0.0, "semantic_checked": semantic_checked}
+    acoustic_reason = "accepted"
+    if args.profile:
+        acoustic_reason = acoustic_rejection_reason(
+            metrics, detected_speech_ratio, args.profile,
+            float(entry.get("minimum_duration", 0.25)), float(entry.get("maximum_duration", 5.0)))
+    transcript, similarity = "", 0.0
+    if acoustic_reason != "accepted":
+        accepted, reason = False, acoustic_reason
+    elif whisper_model is not None:
+        segments, _info = whisper_model.transcribe(
+            str(path), language=language, beam_size=1, condition_on_previous_text=False)
+        transcript = re.sub(r"\s+", " ", " ".join(str(segment.text or "").strip() for segment in segments)).strip()
+        similarity = phrase_similarity(transcript, args.phrase)
+        accepted = transcript_matches_phrase(transcript, args.phrase)
+        reason = "accepted" if accepted else semantic_rejection_reason(transcript, args.phrase, detected_speech_ratio)
+    else:
+        accepted = True if args.profile else detected_speech_ratio >= MIN_SPEECH_RATIO
+        reason = "accepted" if accepted else "no_speech_detected"
+    return {"id": entry["id"], "accepted": accepted, "reason": reason, "transcript": transcript,
+            "similarity": round(similarity, 4), "speech_ratio": round(detected_speech_ratio, 4),
+            "acoustic_metrics": {key: round(value, 6) for key, value in metrics.items()},
+            "semantic_checked": semantic_checked}
+
+
+def check_entries(entries, vad_factory, whisper_model, args, language, semantic_checked, workers):
+    # VAD carries recurrent state. Each thread owns its own VAD instance;
+    # CTranslate2's inter-worker pool safely shares the Whisper weights.
+    local = threading.local()
+    def check(entry):
+        if not hasattr(local, "vad"):
+            local.vad = vad_factory()
+        return check_entry(entry, local.vad, whisper_model, args, language, semantic_checked)
+    results = []
+    if workers == 1:
+        iterator, executor = map(check, entries), None
+    else:
+        executor = ThreadPoolExecutor(max_workers=workers)
+        iterator = executor.map(check, entries)
+    try:
+        for index, result in enumerate(iterator, 1):
+            results.append(result)
+            if index % 25 == 0 or index == len(entries):
+                print(f"Checking speech: {index}/{len(entries)} clip(s)", flush=True)
+    finally:
+        if executor is not None:
+            executor.shutdown(wait=True)
+    return results
+
+
 def main() -> int:
     args = parse_args()
     entries = [
@@ -265,7 +355,6 @@ def main() -> int:
     ]
     from silero_vad import load_silero_vad
 
-    vad_model = load_silero_vad(onnx=True)
     language = args.language.strip().lower().split("_", 1)[0]
     try:
         from faster_whisper.tokenizer import _LANGUAGE_CODES
@@ -275,6 +364,7 @@ def main() -> int:
         semantic_checked = False
 
     whisper_model = None
+    workers = qa_workers("cpu")
     if semantic_checked:
         import ctranslate2
         from faster_whisper import WhisperModel
@@ -282,84 +372,21 @@ def main() -> int:
         device = "cuda" if int(ctranslate2.get_cuda_device_count()) > 0 else "cpu"
         compute_type = "float16" if device == "cuda" else "int8"
         model_name = "small.en" if language == "en" else "small"
+        workers = qa_workers(device)
+        cpu_threads = qa_cpu_threads(device, workers)
+        print(f"Speech QA: {model_name} on {device} ({compute_type}); {workers} concurrent clips, {cpu_threads} CPU threads each", flush=True)
         args.download_root.mkdir(parents=True, exist_ok=True)
         whisper_model = WhisperModel(
             model_name,
             device=device,
             compute_type=compute_type,
+            cpu_threads=cpu_threads,
+            num_workers=workers,
             download_root=str(args.download_root),
         )
 
-    results = []
-    for entry in entries:
-        path = Path(entry["path"])
-        try:
-            detected_speech_ratio = speech_ratio(path, vad_model)
-            metrics = acoustic_metrics(path)
-        except Exception as error:
-            results.append(
-                {
-                    "id": entry["id"],
-                    "accepted": False,
-                    "reason": f"speech_detection_failed: {error}",
-                    "transcript": "",
-                    "similarity": 0.0,
-                    "speech_ratio": 0.0,
-                    "semantic_checked": semantic_checked,
-                }
-            )
-            continue
-
-        acoustic_reason = "accepted"
-        if args.profile:
-            acoustic_reason = acoustic_rejection_reason(
-                metrics,
-                detected_speech_ratio,
-                args.profile,
-                float(entry.get("minimum_duration", 0.25)),
-                float(entry.get("maximum_duration", 5.0)),
-            )
-
-        transcript = ""
-        similarity = 0.0
-        if acoustic_reason != "accepted":
-            accepted = False
-            reason = acoustic_reason
-        elif whisper_model is not None:
-            segments, _info = whisper_model.transcribe(
-                str(path),
-                language=language,
-                beam_size=1,
-                condition_on_previous_text=False,
-            )
-            transcript = re.sub(
-                r"\s+",
-                " ",
-                " ".join(str(segment.text or "").strip() for segment in segments),
-            ).strip()
-            similarity = phrase_similarity(transcript, args.phrase)
-            accepted = transcript_matches_phrase(transcript, args.phrase)
-            reason = (
-                "accepted"
-                if accepted
-                else semantic_rejection_reason(transcript, args.phrase, detected_speech_ratio)
-            )
-        else:
-            accepted = True if args.profile else detected_speech_ratio >= MIN_SPEECH_RATIO
-            reason = "accepted" if accepted else "no_speech_detected"
-
-        results.append(
-            {
-                "id": entry["id"],
-                "accepted": accepted,
-                "reason": reason,
-                "transcript": transcript,
-                "similarity": round(similarity, 4),
-                "speech_ratio": round(detected_speech_ratio, 4),
-                "acoustic_metrics": {key: round(value, 6) for key, value in metrics.items()},
-                "semantic_checked": semantic_checked,
-            }
-        )
+    results = check_entries(entries, lambda: load_silero_vad(onnx=True), whisper_model,
+                            args, language, semantic_checked, workers)
 
     args.output_jsonl.parent.mkdir(parents=True, exist_ok=True)
     with args.output_jsonl.open("w", encoding="utf-8") as stream:

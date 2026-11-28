@@ -176,8 +176,9 @@ class VueTrainerUiTests(unittest.TestCase):
         self.assertIn("trainer.activeView === 'training'", app)
         self.assertIn('class="training-status-strip"', app)
         self.assertNotIn('class="modal console-modal"', app)
-        self.assertIn("Current stage progress", app)
-        self.assertIn("trainingStages", app)
+        self.assertIn("Current task", app)
+        self.assertIn('class="modal training-log-dialog"', app)
+        self.assertIn("pipeline.value?.stages", app)
         self.assertIn("Jump to latest", app)
         self.assertIn("Stop training", app)
 

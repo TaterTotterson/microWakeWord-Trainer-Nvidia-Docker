@@ -122,6 +122,11 @@ def generate(entries: list[dict], output_dir: Path, batch_size: int) -> None:
                 text=[str(item["text"]) for item in batch],
                 language=[language_name] * len(batch),
                 voice_clone_prompt=prompt,
+                max_new_tokens=min(int(item.get("max_tokens", 48)) for item in batch),
+                temperature=0.8,
+                top_k=50,
+                top_p=0.9,
+                repetition_penalty=1.12,
             )
             for item, wav in zip(batch, wavs):
                 sf.write(output_dir / f"{item['id']}.wav", wav, sample_rate)

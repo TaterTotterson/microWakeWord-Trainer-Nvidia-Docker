@@ -16,11 +16,15 @@ import type { AudioItem, ManagedDataItem, SampleBucket, ViewName, WakeWordLibrar
 
 const uploadInput = ref<HTMLInputElement | null>(null);
 const consoleLog = ref<HTMLElement | null>(null);
+const trainingLogDialog = ref<HTMLDialogElement | null>(null);
+const pipeline = computed(() => trainer.trainingOverview);
 const consoleFollowing = ref(true);
 const linkUrl = ref("");
 const linkCode = ref("");
 const linkComplete = ref(false);
 const mascotUrl = "/static/images/tater-wake-word-trainer.png";
+const brandLogoUrl = "/static/images/tater-logo-primary.png";
+const brandLogoLightUrl = "/static/images/tater-logo-light.png";
 const trainerVersion = `v${__TRAINER_VERSION__}`;
 const pageSize = 50;
 const isApple = __TRAINER_PLATFORM__ === "apple";
@@ -84,7 +88,7 @@ const trainingProgressStage = computed(() => {
     features: "Feature building", model: "Model training", boundary: "Wake boundary",
     calibration: "Calibration", package: "Packaging", openwakeword: "openWakeWord",
     nanowakeword: "NanoWakeWord", complete: "Finished", failed: "Needs attention",
-    worker: "Pipeline progress", pipeline: "Live pipeline",
+    worker: pipeline.value?.stages.find(stage => stage.status === "running")?.title || "Current task", pipeline: "Live pipeline",
   } as Record<string, string>)[stage] || stage.replaceAll("-", " ");
 });
 const trainingProgressPercent = computed(() => {
@@ -159,8 +163,12 @@ watch(() => trainer.activeView, async (view) => {
   window.scrollTo(0, 0);
   if (view === "training") scrollConsoleToBottom();
 });
-watch(() => trainer.consoleOpen, (open) => {
-  if (open) { trainer.activeView = "training"; trainer.consoleOpen = false; }
+watch(() => trainer.consoleOpen, async (open) => {
+  await nextTick();
+  if (open && trainingLogDialog.value && !trainingLogDialog.value.open) {
+    trainingLogDialog.value.showModal();
+    scrollConsoleToBottom();
+  } else if (!open) trainingLogDialog.value?.close();
 });
 
 onMounted(() => {
@@ -319,15 +327,12 @@ function showCompletedWord(): void {
   const word = trainer.wakeWordLibrary.find(item => item.safe_word === safe);
   if (word) openWord(word); else changeView("firmware");
 }
-function stageLabel(value: string): string {
-  const key = value.split(":", 1)[0];
-  return ({starting:"Getting ready",datasets:"Training data",tts:"Speech generation",features:"Feature building",model:"Model training",boundary:"Wake boundary",calibration:"Calibration",package:"JSON & models",openwakeword:"openWakeWord",nanowakeword:"NanoWakeWord",complete:"Finished",failed:"Needs attention"} as Record<string,string>)[key] || key.replaceAll("-", " ");
-}
+
 </script>
 <template>
   <div class="app-shell trainer-shell">
     <header class="workspace-topbar">
-      <div class="workspace-brand"><span class="tater-wordmark">Tater</span><div><h1>Wake Word Trainer</h1><div class="local-trainer-status"><span>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</span><small>{{ trainerVersion }}</small><small :title="trainer.liveState === 'live' ? 'Updates arrive automatically' : 'Updates retry automatically when the connection returns'">{{ ({ live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', polling: 'Auto refresh', paused: 'Paused' })[trainer.liveState] }}</small></div></div></div>
+      <div class="workspace-brand"><picture class="tater-brand-symbol"><source media="(prefers-color-scheme: light)" :srcset="brandLogoLightUrl" /><img class="tater-brand-logo" :src="brandLogoUrl" alt="Tater" width="112" height="56" /></picture><div><h1>Wake Word Trainer</h1><div class="local-trainer-status"><span>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</span><small>{{ trainerVersion }}</small><small :title="trainer.liveState === 'live' ? 'Updates arrive automatically' : 'Updates retry automatically when the connection returns'">{{ ({ live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', polling: 'Auto refresh', paused: 'Paused' })[trainer.liveState] }}</small></div></div></div>
       <nav class="workspace-nav" aria-label="Trainer areas">
         <button v-for="tab in tabs" :key="tab.id" type="button" :aria-current="trainer.activeView === tab.id || (tab.id === 'firmware' && trainer.activeView === 'word') ? 'page' : undefined" @click="changeView(tab.id)"><UiIcon :name="tab.icon" />{{ tab.label }}<span v-if="tab.id === 'captured' && trainer.captured.captured_count" class="nav-count">{{ trainer.captured.captured_count }}</span></button>
         <button v-if="hasConsole" type="button" :aria-current="trainer.activeView === 'training' ? 'page' : undefined" @click="changeView('training')"><UiIcon name="activity" />Training</button>
@@ -351,13 +356,18 @@ function stageLabel(value: string): string {
           <header class="workspace-heading"><div><span class="eyebrow">Training workspace</span><h2>{{ trainer.training.running ? 'Training' : 'Training results for' }} “{{ currentTrainingWord }}”</h2><p>{{ trainer.training.running ? 'The current published version and its JSON links stay available while this run trains.' : 'Review the report, view saved results, or train another version.' }}</p></div><span class="pill" :class="trainingStatus.tone">{{ trainingStatus.text }}</span></header>
           <div class="training-workspace-grid">
             <section class="panel training-stages-panel">
-              <header class="workspace-section-title"><div><h3>{{ trainingProgressStage }}</h3><p>{{ trainingProgress?.label || (trainer.training.running ? 'Waiting for training output…' : 'No stage details available.') }}</p></div></header>
-              <div v-if="trainingProgress" class="console-progress" :class="{ indeterminate: trainingProgressPercent === null && !['complete', 'failed'].includes(trainingProgress.status || ''), complete: trainingProgress.status === 'complete', failed: trainingProgress.status === 'failed' }"><div class="console-progress-head"><div><span>Current stage progress</span><strong>{{ trainingProgress.label || 'Working…' }}</strong></div><b>{{ trainingProgress.status === 'failed' ? 'Failed' : trainingProgress.status === 'complete' ? 'Done' : trainingProgressPercent === null ? 'Working' : `${trainingProgressPercent.toFixed(1)}%` }}</b></div><div class="console-progress-track" role="progressbar" aria-label="Current training stage progress" :aria-valuenow="trainingProgressPercent ?? undefined" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: ['complete', 'failed'].includes(trainingProgress.status || '') ? '100%' : trainingProgressPercent === null ? '38%' : `${trainingProgressPercent}%` }" /></div><div v-if="trainingProgressFacts.length" class="console-progress-facts"><span v-for="fact in trainingProgressFacts" :key="fact">{{ fact }}</span></div></div>
-              <div class="training-stage-list"><article v-for="(stage, index) in trainer.trainingStages" :key="`${index}-${stage.stage}`" :class="stage.status"><UiIcon :name="stage.status === 'complete' ? 'check' : stage.status === 'running' ? 'activity' : 'circle'" /><div><strong>{{ stageLabel(stage.stage) }}</strong><small>{{ stage.label }}</small></div><span class="pill" :class="stage.status === 'complete' ? 'success' : stage.status === 'failed' ? 'error' : ''">{{ stage.status === 'complete' ? 'Done' : stage.status === 'failed' ? 'Needs attention' : stage.status === 'running' ? 'Running' : stage.status }}</span></article><p v-if="!trainer.trainingStages.length" class="workspace-note">Stage details appear as the trainer reports them.</p></div>
+              <header class="workspace-section-title"><div><h3>Training pipeline</h3><p v-if="pipeline?.stages.length">{{ pipeline.completed }} of {{ pipeline.stages.length }} stages done<template v-if="trainer.training.running"> · {{ pipeline.remaining }} waiting</template></p><p v-else>Loading the overall training stages…</p></div><button type="button" @click="trainer.consoleOpen = true"><UiIcon name="file" />View log</button></header>
+              <div v-if="pipeline?.speech && (pipeline.speech.target || pipeline.speech.accepted)" class="accepted-speech-progress">
+                <div class="accepted-speech-heading"><span>Accepted wake-word samples</span><strong>{{ pipeline.speech.accepted.toLocaleString() }}<template v-if="pipeline.speech.target"> / {{ pipeline.speech.target.toLocaleString() }}</template></strong></div>
+                <div v-if="pipeline.speech.percent !== null" class="console-progress-track" role="progressbar" aria-label="Accepted wake-word samples" :aria-valuenow="pipeline.speech.accepted" :aria-valuemax="pipeline.speech.target ?? undefined" aria-valuemin="0"><i :style="{ width: `${pipeline.speech.percent}%` }" /></div>
+                <small>{{ pipeline.speech.complete ? 'Speech corpus ready.' : 'Clips count after passing speech and audio checks. Rejected clips are replaced.' }}</small>
+              </div>
+              <div v-if="trainingProgress" class="console-progress" :class="{ indeterminate: trainingProgressPercent === null && !['complete', 'failed'].includes(trainingProgress.status || ''), complete: trainingProgress.status === 'complete', failed: trainingProgress.status === 'failed' }"><div class="console-progress-head"><div><span>Current task progress</span><strong>{{ trainingProgress.label || 'Working…' }}</strong></div><b>{{ trainingProgress.status === 'failed' ? 'Failed' : trainingProgress.status === 'complete' ? 'Done' : trainingProgressPercent === null ? 'Working' : `${trainingProgressPercent.toFixed(1)}%` }}</b></div><div class="console-progress-track" role="progressbar" aria-label="Current training task progress" :aria-valuenow="trainingProgressPercent ?? undefined" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: ['complete', 'failed'].includes(trainingProgress.status || '') ? '100%' : trainingProgressPercent === null ? '38%' : `${trainingProgressPercent}%` }" /></div><div v-if="trainingProgressFacts.length" class="console-progress-facts"><span v-for="fact in trainingProgressFacts" :key="fact">{{ fact }}</span></div></div>
+              <div v-if="pipeline?.stages.length" class="training-stage-list" aria-label="Overall training stages"><article v-for="stage in pipeline.stages" :key="stage.stage" :class="stage.status" :aria-current="stage.status === 'running' ? 'step' : undefined"><UiIcon :name="stage.status === 'complete' ? 'check' : stage.status === 'running' ? 'activity' : 'circle'" /><div><strong>{{ stage.title }}</strong><small v-if="stage.status === 'running' || stage.status === 'failed'">{{ stage.label }}</small></div><span class="pill" :class="stage.status === 'complete' ? 'success' : stage.status === 'failed' ? 'error' : ''">{{ stage.status === 'complete' ? 'Done' : stage.status === 'failed' ? 'Stopped' : stage.status === 'running' ? 'Running' : 'Waiting' }}</span></article></div>
             </section>
             <aside class="stack"><section class="panel"><h3>This training run</h3><dl class="training-run-summary"><div><dt>Wake word</dt><dd>{{ currentTrainingWord }}</dd></div><div><dt>Trainer</dt><dd>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</dd></div><div><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} negatives</dd></div><div v-if="trainer.trainingTargets.length"><dt>Requested models</dt><dd>{{ trainer.trainingTargets.join(', ') }}</dd></div><div><dt>Published JSON</dt><dd>Existing versions remain available</dd></div></dl></section><section class="panel"><h3>When it is ready</h3><p class="workspace-note">Validation results, a saved version, and its JSON links appear on the word’s page.</p><div class="row"><span class="pill">Bundle JSON</span><span class="pill">ESPHome JSON with MicroWakeWord</span></div></section></aside>
           </div>
-          <section class="panel inline-training-log"><header class="workspace-section-title"><div><h3>Training log</h3><p>Training continues while you browse other pages.</p></div><button v-if="!consoleFollowing" type="button" class="console-follow" @click="scrollConsoleToBottom">Jump to latest</button></header><pre ref="consoleLog" class="console-log" @scroll.passive="onConsoleScroll"><span v-for="(line, index) in consoleLines" :key="`${index}-${line}`" :class="consoleTone(line)">{{ line }}</span></pre></section>
+
             <section v-if="!trainer.training.running && trainer.training.summary?.models?.length" class="training-summary-card">
               <header><div class="summary-mark" :class="trainer.training.summary.tone">{{ trainer.training.summary.tone === 'success' ? '✓' : trainer.training.summary.tone === 'error' ? '×' : '!' }}</div><div><span class="eyebrow">Last completed run</span><h4>{{ trainer.training.summary.wake_word }}</h4><p>{{ trainer.training.summary.message }}<template v-if="trainer.training.summary.completed_at"> · {{ formatTimestamp(trainer.training.summary.completed_at) }}</template></p></div><span class="pill" :class="trainer.training.summary.tone">{{ trainer.training.summary.overall }}</span></header>
               <div class="training-summary-grid">
@@ -375,13 +385,14 @@ function stageLabel(value: string): string {
             <div class="form-grid phrase-form">
               <label class="field wide"><span>Wake phrase</span><input v-model="trainer.phrase" type="text" placeholder='e.g. "hey tater"' :disabled="Boolean(trainer.session.safe_word) || isBusy('session')" @keyup.enter="continuePhrase" /></label>
               <label class="field"><span>Language</span><select v-model="trainer.language" :disabled="Boolean(trainer.session.safe_word) || isBusy('session')"><option v-for="item in trainer.languages" :key="item.code" :value="item.code">{{ item.label }}</option></select><small>{{ ttsRoute }}</small></label>
-              <label v-if="trainer.language === 'en' && trainer.ttsMode !== 'piper'" class="field"><span>English accent emphasis</span><select v-model="trainer.englishAccent" :disabled="Boolean(trainer.session.safe_word) || isBusy('session')"><option v-for="accent in trainer.englishAccents" :key="accent.code" :value="accent.code">{{ accent.label }}</option></select><small>Qwen emphasizes this accent; MOSS carries it through accepted references. OmniVoice and Piper keep broad English coverage.</small></label>
+              <label v-if="trainer.language === 'en' && trainer.ttsMode !== 'piper'" class="field"><span>English accent emphasis</span><select v-model="trainer.englishAccent" :disabled="Boolean(trainer.session.safe_word) || isBusy('session')"><option v-for="accent in trainer.englishAccents" :key="accent.code" :value="accent.code">{{ accent.label }}</option></select><small>Designed voices emphasize this accent. Reference voices retain their original accents.</small></label>
               <label class="field"><span>TTS source</span><select v-model="trainer.ttsMode" :disabled="Boolean(trainer.session.safe_word) || isBusy('session')">
-                <option value="hybrid" :disabled="!trainer.languages.find((item) => item.code === trainer.language)?.engines?.includes('piper')">Four-provider ensemble · recommended</option>
+                <option value="hybrid" :disabled="!trainer.languages.find((item) => item.code === trainer.language)?.engines?.includes('piper')">Qwen + Pocket + Piper · recommended</option>
                 <option value="modern" :disabled="!trainer.languages.find((item) => item.code === trainer.language)?.engines?.some((engine) => engine !== 'piper')">Modern only · no Piper</option>
                 <option value="piper" :disabled="!trainer.languages.find((item) => item.code === trainer.language)?.engines?.includes('piper')">Piper only · legacy</option>
               </select><small>Models download once and stay cached.</small></label>
             </div>
+            <p v-if="trainer.language === 'en' && trainer.ttsMode !== 'piper' && trainer.session.child_voice_mix !== 'off'" class="workspace-note">English voices: 50% children, 10% teenagers, 40% adults. JIBO and SpeechOcean reference audio downloads once (about 3 GB) and stays in your data folder.</p>
             <div class="row form-actions"><button v-if="!trainer.session.safe_word" type="button" class="button primary" :disabled="isBusy('session') || !trainer.phrase.trim()" @click="continuePhrase">{{ isBusy('session') ? "Starting…" : "Continue" }}</button><button v-else type="button" class="button danger" :disabled="isBusy('session')" @click="endSetup">{{ isBusy('session') ? "Stopping…" : (trainer.training.running ? "Stop training + end session" : "End setup session") }}</button><button v-if="trainer.session.safe_word" type="button" class="primary" @click="continuePhrase">Continue to recordings</button><button type="button" :disabled="!trainer.phrase.trim()" @click="previewPhrase">System preview</button></div>
           </section>
 </template><template v-else-if="trainer.wizardStep === 2">          <section class="panel">
@@ -531,6 +542,10 @@ function stageLabel(value: string): string {
       </template>
     </main>
     <footer v-if="trainer.initialized" class="workspace-footer"><span class="row"><UiIcon name="link" />{{ autoLinked ? 'Tater linked' : 'Local trainer' }}<button type="button" class="text-button" @click="openLink">{{ autoLinked ? 'Connection' : 'Link Tater' }}</button></span><span>Recordings, results, and every saved version stay with the word.</span></footer>
+    <dialog ref="trainingLogDialog" class="modal training-log-dialog" aria-labelledby="training-log-title" @close="trainer.consoleOpen = false">
+      <header class="modal-head"><div><h2 id="training-log-title">Training log</h2><p>Training continues while this window is closed.</p></div><div class="row"><button v-if="!consoleFollowing" type="button" class="console-follow" @click="scrollConsoleToBottom">Jump to latest</button><button type="button" autofocus @click="trainingLogDialog?.close()">Close</button></div></header>
+      <pre ref="consoleLog" class="console-log" tabindex="0" aria-label="Live training output" @scroll.passive="onConsoleScroll"><span v-for="(line, index) in consoleLines" :key="`${index}-${line}`" :class="consoleTone(line)">{{ line }}</span></pre>
+    </dialog>
     <Teleport to="body">
       <div v-if="trainer.taterLinkOpen" class="modal-backdrop" @click.self="trainer.taterLinkOpen = false">
         <section class="modal link-modal" role="dialog" aria-modal="true" aria-label="Link Tater"><header class="modal-head"><div><span class="eyebrow">Optional · Auto-training link</span><h2>{{ linkComplete ? "Tater linked" : "Link Tater" }}</h2><p>{{ linkComplete ? "This trainer can securely publish wake-word updates." : "Enter the short-lived code shown in Tater Voice Settings." }}</p></div><button type="button" @click="trainer.taterLinkOpen = false">Close</button></header>

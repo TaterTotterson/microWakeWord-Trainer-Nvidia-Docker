@@ -63,10 +63,12 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .trainer-shell p { line-height: 1.5; }
 .trainer-shell small { font-size: 11px; }
 .trainer-shell .eyebrow { color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: .08em; text-transform: uppercase; }
-.workspace-topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; min-height: 78px; padding: 17px 26px; border-bottom: 1px solid var(--line); background: var(--bg-soft); }
-.workspace-brand { display: flex; align-items: center; gap: 13px; }
-.tater-wordmark { color: var(--accent); font: 500 28px/1 "Marker Felt", "Segoe Print", "Trebuchet MS", sans-serif; }
-.workspace-brand > div { padding-left: 13px; border-left: 1px solid var(--line); }
+.workspace-topbar { display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap; min-height: 78px; padding: 10px 26px; border-bottom: 1px solid var(--line); background: var(--bg-soft); }
+.workspace-brand { display: flex; align-items: center; gap: 13px; min-width: 0; }
+/* Trim the image's empty margins while keeping the full mascot and wordmark. */
+.tater-brand-symbol { flex: none; }
+.tater-brand-logo { display: block; width: 112px; height: 56px; object-fit: contain; }
+.workspace-brand > div { min-width: 0; padding-left: 13px; border-left: 1px solid var(--line); }
 .workspace-brand h1 { margin: 0; font-size: 13px; letter-spacing: 0; }
 .local-trainer-status { display: flex; flex-wrap: wrap; gap: 7px; color: var(--muted); font-size: 11px; margin-top: 3px; }
 .local-trainer-status > small { color: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: 0; }
@@ -212,12 +214,21 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .trainer-shell .console-progress.complete .console-progress-track i { background: var(--green); }
 .trainer-shell .console-progress.failed .console-progress-track i { background: var(--red); }
 .trainer-shell .console-progress-facts span { padding: 0; border: 0; border-radius: 0; color: var(--muted); background: transparent; font-size: 11px; }
-.training-stage-list > article { display: grid; grid-template-columns: 20px minmax(0,1fr) auto; align-items: start; gap: 12px; padding: 16px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.training-stage-list > article { display: grid; grid-template-columns: 20px minmax(0,1fr) auto; align-items: start; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 12px; }
 .training-stage-list small { display: block; margin-top: 4px; color: var(--muted); }
 .training-stage-list > article.complete > .ui-icon { color: var(--green); }
 .training-stage-list > article.running > .ui-icon { color: var(--accent); }
 .training-stage-list > article.failed > .ui-icon { color: var(--red); }
-.trainer-shell .inline-training-log { margin-top: 20px; }
+.accepted-speech-progress { display: grid; gap: 9px; padding-bottom: 18px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.accepted-speech-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; font-size: 12px; }
+.accepted-speech-heading > span, .accepted-speech-progress > small { color: var(--muted); }
+.accepted-speech-heading > strong { font-variant-numeric: tabular-nums; }
+.training-log-dialog { margin: auto; width: min(1040px, calc(100vw - 32px)); height: min(720px, calc(100dvh - 40px)); max-height: calc(100dvh - 40px); padding: 20px; }
+.training-log-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
+.training-log-dialog::backdrop { background: var(--backdrop); }
+.training-log-dialog .modal-head { flex: none; flex-direction: row; align-items: center; flex-wrap: wrap; margin: 0; }
+.training-log-dialog .modal-head h2 { font-size: 20px; }
+.trainer-shell .training-log-dialog .console-log { flex: 1; min-height: 0; max-height: none; overflow-wrap: anywhere; }
 .trainer-shell .console-log { min-height: 300px; max-height: 600px; border-color: var(--line); border-radius: 8px; background: var(--field); color: var(--text); font-size: 12px; }
 .trainer-shell .console-log .success { color: var(--green); }
 .trainer-shell .console-log .error { color: var(--red); }
@@ -232,7 +243,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .toast.warning { color: var(--accent); border-color: var(--accent); background: var(--panel); }
 .toast.error { color: var(--red); border-color: var(--red); background: var(--panel); }
 @media (max-width: 830px) {
-  .workspace-topbar { padding: 17px 20px; }
+  .workspace-topbar { padding: 10px 20px; }
   .main-content.workspace-main { padding: 22px 20px; }
   .workspace-version-row { grid-template-columns: 55px minmax(120px,1fr) minmax(100px,1fr); gap: 12px; }
   .workspace-version-row > .row { grid-column: 2 / -1; }
@@ -241,7 +252,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .workspace-word-actions { grid-column: 2; justify-items: start; }
 }
 @media (max-width: 650px) {
-  .workspace-topbar { padding: 17px; gap: 16px; }
+  .workspace-topbar { padding: 10px 17px; gap: 16px; }
   .main-content.workspace-main { padding: 22px 17px; }
   .workspace-nav > button { padding: 7px 8px; }
   .welcome-tasks, .json-link-grid, .training-workspace-grid, .comparison-grid, .trainer-shell .model-choice-grid { grid-template-columns: 1fr; }

@@ -45,9 +45,12 @@ COPY --chown=root:root --chmod=0755 \
 
 COPY --chown=root:root --chmod=0644 \
     tts_config.py \
+    voice_mix.py \
+    mww_hard_negatives.py \
     nanowakeword_stage.py \
     shared_feature_bank.py \
     training_summary.py \
+    training_overview.py \
     training_progress.py \
     wake_bundle.py \
     wake_word_library.py \

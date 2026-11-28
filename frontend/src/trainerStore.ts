@@ -15,6 +15,7 @@ import type {
   SessionPayload,
   ToastState,
   TrainingState,
+  TrainingOverview,
   TrainingRun,
   ViewName,
   WakeWordLibraryItem,
@@ -77,7 +78,7 @@ export const trainer = reactive({
   trainNanoWakeWordCnn: false,
   trainNanoWakeWordGru: false,
   generatedNegativePhrases: "",
-  languages: [{ code: "en", label: "English (en)", engines: ["omnivoice"] }] as LanguageOption[],
+  languages: [{ code: "en", label: "English (en)", engines: ["qwen3", "pocket"] }] as LanguageOption[],
   englishAccents: [
     { code: "mixed", label: "Mixed English" },
     { code: "australian", label: "Australian" },
@@ -94,6 +95,7 @@ export const trainer = reactive({
   samples: emptySamples(),
   captured: emptyCaptured(),
   training: emptyTraining(),
+  trainingOverview: null as TrainingOverview | null,
   auto: {} as AutoTrainPayload,
   autoForm: defaultAutoForm(),
   wakeWords: [] as WakeWordItem[],
@@ -130,13 +132,13 @@ export const currentLanguage = computed<LanguageOption>(() =>
   trainer.languages.find((item) => item.code === trainer.language) || trainer.languages[0],
 );
 export const ttsRoute = computed(() => {
-  const engines = currentLanguage.value?.engines?.length ? currentLanguage.value.engines : ["omnivoice"];
+  const engines = currentLanguage.value?.engines?.length ? currentLanguage.value.engines : ["qwen3", "pocket"];
   const selected = trainer.ttsMode === "piper"
     ? engines.filter((engine) => engine === "piper")
     : trainer.ttsMode === "hybrid"
       ? engines
       : engines.filter((engine) => engine !== "piper");
-  const labels: Record<string, string> = { omnivoice: "OmniVoice", qwen3: "Qwen3", moss: "MOSS", piper: "Piper" };
+  const labels: Record<string, string> = { qwen3: "Qwen3", pocket: "Pocket TTS", piper: "Piper" };
   const quality = trainer.ttsMode === "piper" ? "Legacy" : titleCase(currentLanguage.value?.quality || "experimental");
   return `${selected.map((engine) => labels[engine] || engine).join(" + ") || "Unavailable"} · ${quality}`;
 });
@@ -769,9 +771,12 @@ function applyLiveTraining(payload: TrainingState): void {
   if (!wasRunning && payload.running) {
     trainer.trainingStages = [];
     trainer.trainingTargets = [];
+    trainer.trainingOverview = null;
+    lastOverviewRefresh = -Infinity;
   }
   applyTraining({ ...emptyTraining(), ...payload });
   if (wasRunning && !payload.running) {
+    lastOverviewRefresh = -Infinity;
     liveUpdates?.refresh();
     if (payload.exit_code !== null) notify(payload.exit_code === 0 ? "Training finished successfully." : `Training ended with exit ${payload.exit_code}.`, payload.exit_code === 0 ? "success" : "error");
   }
@@ -783,6 +788,7 @@ async function synchronizeLive(options: { status: boolean; panels: boolean }): P
   const tasks: Promise<unknown>[] = [];
   if (options.status) tasks.push(getJson<JsonRecord>("/api/train_status").then(payload => applyLiveTraining(payload.training || emptyTraining())));
   if (options.panels) {
+    tasks.push(refreshTrainingOverview());
     tasks.push(refreshSession(false), refreshSamples(true), refreshCaptured(true), refreshAuto(false), refreshWakeWords(true), refreshWakeWordLibrary(true, true));
     // Storage inspection walks large feature directories; never run it on every event.
     if (trainer.activeView === "data" && Date.now() - lastDataRefresh >= 30000) {
@@ -798,6 +804,41 @@ export function beginTrainingPoll(): void {
 }
 
 let lifecycle = 0;
+let lastOverviewRefresh = -Infinity;
+let legacyOverview = false;
+let overviewRequest: Promise<void> | null = null;
+
+export function refreshTrainingOverview(): Promise<void> {
+  if (overviewRequest) return overviewRequest;
+  if (Date.now() - lastOverviewRefresh < 15000) return Promise.resolve();
+  lastOverviewRefresh = Date.now();
+  const generation = lifecycle;
+  overviewRequest = (async () => {
+    try {
+      let payload: JsonRecord;
+      try {
+        payload = await getJson<JsonRecord>(legacyOverview ? "/static/training-overview.json" : "/api/training_overview");
+      } catch (error) {
+        // An already-running app can receive the new UI without restarting
+        // its training server. A temporary read-only observer supplies this file.
+        if (legacyOverview || !/Not Found|404/i.test(String(error))) throw error;
+        legacyOverview = true;
+        payload = await getJson<JsonRecord>("/static/training-overview.json");
+      }
+      const overview = payload.overview as TrainingOverview | undefined;
+      if (generation !== lifecycle || !overview || !Array.isArray(overview.stages)) return;
+      if (legacyOverview && (!payload.generated_at || Date.now() - Number(payload.generated_at) > 45000)) return;
+      if (overview.run_id && trainer.training.run_id && overview.run_id !== trainer.training.run_id) return;
+      if (overview.safe_word && trainer.training.safe_word && overview.safe_word !== trainer.training.safe_word) return;
+      if (Boolean(overview.running) !== trainer.training.running) return;
+      trainer.trainingOverview = overview;
+    } catch {
+      // Batch progress and logs stay live even if the overview is unavailable.
+    }
+  })().finally(() => { overviewRequest = null; });
+  return overviewRequest;
+}
+
 export async function initializeTrainer(): Promise<void> {
   const generation = ++lifecycle;
   setBusy("bootstrap", true);
@@ -811,6 +852,7 @@ export async function initializeTrainer(): Promise<void> {
       refreshWakeWordLibrary(true),
     ]);
     ensureSupportedTtsMode();
+    await refreshTrainingOverview();
     if (trainer.training.running) trainer.activeView = "training";
     trainer.initialized = true;
   } finally {
@@ -831,6 +873,7 @@ export function disposeTrainer(): void {
   lifecycle += 1;
   liveUpdates?.stop();
   liveUpdates = null;
+  lastOverviewRefresh = -Infinity;
 }
 
 export function formatTimestamp(value: unknown): string {

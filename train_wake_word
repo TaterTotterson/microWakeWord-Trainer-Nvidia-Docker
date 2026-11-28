@@ -5,7 +5,7 @@ PROGPATH=$(realpath "$0")
 PROGDIR=$(dirname "${PROGPATH}")
 CLIDIR="${PROGDIR}/cli"
 
-KNOWN_ARGS=( samples batch-size training-steps data-dir cleanup-work-dir language english-accent tts-mode tts-voice-count artifact-slug generate-only boundary-only )
+KNOWN_ARGS=( samples batch-size training-steps data-dir cleanup-work-dir language english-accent tts-mode tts-voice-count child-voice-mix artifact-slug generate-only boundary-only )
 source "${CLIDIR}/shell.functions"
 WAKE_WORD=${POSITIONAL_ARGS[0]}
 
@@ -22,6 +22,7 @@ Usage: train_wake_word [ --samples=<samples> ] [ --batch-size=<batch_size> ]
                        [ --english-accent=<accent> ]
                        [ --tts-mode=<modern|hybrid|piper> ]
                        [ --tts-voice-count=<voices> ]
+                       [ --child-voice-mix=<balanced|off> ]
                        <wake_word> [ <wake_word_title> ]
 
 Options:
@@ -44,11 +45,14 @@ Options:
 
 --english-accent:     English accent emphasis. Default: ${DEFAULT_ENGLISH_ACCENT}
 
---tts-mode:           TTS source: modern (OmniVoice plus Qwen3/MOSS where
+--tts-mode:           TTS source: modern (Qwen3 and Pocket TTS where
                       supported), hybrid (modern plus Piper), or piper.
                       Default: ${DEFAULT_TTS_MODE}
 
 --tts-voice-count:    Deprecated compatibility option; direct generation ignores it.
+
+--child-voice-mix:    English age mix: 50% children, 10% teenagers, 40% adults.
+                      Default: ${DEFAULT_CHILD_VOICE_MIX}; off uses the previous route.
 
 --generate-only:      Prepare/reuse the shared positive TTS corpus, then stop.
 
@@ -66,6 +70,9 @@ Options:
 EOF
     exit 1
 fi
+
+case "${CHILD_VOICE_MIX}" in balanced|off) ;; *) echo "ERROR: --child-voice-mix must be balanced or off." >&2; exit 2 ;; esac
+export MWW_CHILD_VOICE_MIX="${CHILD_VOICE_MIX}"
 
 # shellcheck source=/dev/null
 source "${DATA_DIR}/.venv/bin/activate"
@@ -162,6 +169,7 @@ export GRPC_VERBOSITY=ERROR
     --english-accent="${ENGLISH_ACCENT}" \
     --tts-mode="${TTS_MODE}" \
     --tts-voice-count="${TTS_VOICE_COUNT}" \
+    --child-voice-mix="${CHILD_VOICE_MIX}" \
     --data-dir="${DATA_DIR}" "${WAKE_WORD}"
 
 POST_GEN_TS=$EPOCHSECONDS
@@ -185,6 +193,7 @@ python -u "${CLIDIR}/generate_negative_tts.py" \
     --tts-mode="${TTS_MODE}" \
     --batch-size="${BATCH_SIZE}" \
     --voice-count="${TTS_VOICE_COUNT}" \
+    --child-voice-mix="${CHILD_VOICE_MIX}" \
     --ffmpeg="$(command -v ffmpeg || echo ffmpeg)"
 
 AUGMENT=false
@@ -195,7 +204,7 @@ GENERATED_NEGATIVE_MANIFEST="${DATA_DIR}/work/generated_negative_samples/.genera
 GENERATED_NEGATIVE_FEATURES="${DATA_DIR}/work/generated_negative_features"
 BOUNDARY_NEGATIVE_DIR="${DATA_DIR}/work/boundary_negative_samples"
 BOUNDARY_NEGATIVE_FEATURES="${DATA_DIR}/work/boundary_negative_features"
-AUGMENTATION_CACHE_VERSION="4"
+AUGMENTATION_CACHE_VERSION="5-child-speaker-splits"
 AUGMENTATION_CACHE_FILE="${AUGMENTED_DIR}/.augmentation_version"
 
 python -u "${CLIDIR}/prepare_wake_boundary_data.py" \

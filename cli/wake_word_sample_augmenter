@@ -8,6 +8,7 @@ from argparse import ArgumentParser as ArgParser, ArgumentError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from training_progress import tracked_generator
+from voice_mix import SAMPLE_METADATA_NAME, apply_speaker_splits, read_sample_metadata
 
 default_data_dir = os.getcwd() if os.path.exists(".mww-data-dir") else "/data"
 
@@ -196,6 +197,11 @@ augmenter = Augmentation(
     min_jitter_s=0.2,
     max_jitter_s=0.3,
 )
+if (Path(args.input_dir) / SAMPLE_METADATA_NAME).is_file():
+    for transform in augmenter.augment.transforms:
+        if type(transform).__name__ == "PitchShift":
+            transform.min_semitones = -1.0
+            transform.max_semitones = 1.0
 
 split_cfg = {
     "training":   {"name": "train",      "repetition": 2, "slide_frames": 10},
@@ -205,9 +211,11 @@ split_cfg = {
 
 def bind_wav_generator(clips_obj: Clips, wav_dir: str):
     """
-    Patch clips.audio_generator so we load WAVs directly (deterministic 80/10/10 split, seed=10).
-    Matches the notebook behavior you posted.
+    Load WAVs directly using source-speaker splits when metadata is present.
+    Legacy corpora retain the deterministic 80/10/10 file split, seed=10.
     """
+    speaker_splits = clips_obj.split_clips if read_sample_metadata(Path(wav_dir)) else None
+
     def audio_generator_from_wavs(self, split="train", repeat=1):
         files = sorted(glob.glob(os.path.join(wav_dir, "*.wav")))
         if not files:
@@ -227,7 +235,7 @@ def bind_wav_generator(clips_obj: Clips, wav_dir: str):
             "validation": files_shuf[n_train:n_train + n_val],
             "test":       files_shuf[n_train + n_val:],
         }
-        file_list = splits.get(split, [])
+        file_list = (speaker_splits if speaker_splits is not None else splits).get(split, [])
         if not file_list:
             return
 
@@ -270,6 +278,7 @@ def generate_feature_set(input_wav_dir: str, out_root_dir: str, label: str, *, r
         split_count=0.1,
     )
 
+    has_speaker_metadata = apply_speaker_splits(clips, Path(input_wav_dir))
     bind_wav_generator(clips, input_wav_dir)
 
     out_root = Path(out_root_dir)
@@ -291,7 +300,7 @@ def generate_feature_set(input_wav_dir: str, out_root_dir: str, label: str, *, r
         )
 
         total = (
-            split_file_count(max_samples, cfg["name"])
+            (len(clips.split_clips[cfg["name"]]) if has_speaker_metadata else split_file_count(max_samples, cfg["name"]))
             * cfg["repetition"]
             * cfg["slide_frames"]
         )

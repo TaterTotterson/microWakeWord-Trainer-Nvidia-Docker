@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import random
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
@@ -25,9 +27,29 @@ DEFAULT_CUTOFF_MIN = float(os.environ.get("MWW_CALIBRATION_CUTOFF_MIN", "0.90"))
 DEFAULT_CUTOFF_MAX = float(os.environ.get("MWW_CALIBRATION_CUTOFF_MAX", "1.00"))
 DEFAULT_RECALL_MARGIN = float(os.environ.get("MWW_CALIBRATION_RECALL_MARGIN", "0.005"))
 PREFERRED_WINDOW_SIZE = 6
+STREAM_RESET_POLICY = "fresh-interpreter-v1"
 
 
-def parse_args() -> argparse.Namespace:
+class StreamingModel:
+    """Rebuild TFLite RESOURCE state between unrelated recordings."""
+
+    def __init__(self, model_path: str | Path, stride: int | None = None):
+        self._model_path = str(model_path)
+        self._stride = stride
+        self.reset_stream()
+
+    def reset_stream(self) -> None:
+        from microwakeword.inference import Model
+
+        # reset_all_variables() leaves this model's RESOURCE variables alive.
+        # Keep a fresh interpreter per recording, not per streaming chunk.
+        self._model = Model(self._model_path, stride=self._stride)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._model, name)
+
+
+def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Calibrate microWakeWord detector metadata from validation data."
     )
@@ -102,7 +124,10 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_CUTOFF_MAX,
         help="Maximum cutoff to evaluate.",
     )
-    return parser.parse_args()
+    parser.add_argument("--include-near-misses", action="store_true")
+    parser.add_argument("--max-near-misses", type=int, default=512)
+    parser.add_argument("--reuse-matching", action="store_true")
+    return parser.parse_args(argv)
 
 
 def _parse_window_sizes(raw: str) -> list[int]:
@@ -185,6 +210,10 @@ def _select_best_candidate(
                 return index
         return len(fallback_limits)
 
+    # Preserve recall across tiers too: a cutoff that never wakes must not win
+    # simply because it has zero false accepts.
+    recall_floor = max(row["recall"] for row in candidates) - recall_margin
+    candidates = [row for row in candidates if row["recall"] >= recall_floor - 1e-12]
     # Stay in the strictest false-accept tier that has a viable candidate. Within
     # that tier, keep candidates close to the best recall, then spend the allowed
     # recall margin on the lowest measured false-accept rate.
@@ -203,6 +232,7 @@ def _select_best_candidate(
     best = min(
         viable_candidates,
         key=lambda candidate: (
+            candidate.get("near_miss_false_accept_rate", 0.0),
             candidate["false_accepts_per_hour"],
             -candidate["recall"],
             abs(candidate["sliding_window_size"] - PREFERRED_WINDOW_SIZE),
@@ -224,11 +254,14 @@ def _load_config(config_path: Path) -> dict:
 def _load_eval_sets(
     handler: Any,
     config: dict,
+    allow_testing: bool = True,
 ) -> tuple[str, str, list[np.ndarray], list[np.ndarray]]:
     for positive_mode, ambient_mode in (
         ("validation", "validation_ambient"),
         ("testing", "testing_ambient"),
     ):
+        if positive_mode == "testing" and not allow_testing:
+            break
         positive_tracks, labels, _ = handler.get_data(
             positive_mode,
             batch_size=config["batch_size"],
@@ -263,6 +296,7 @@ def _predict_tracks(
     total = len(tracks)
     print(f"→ Running streaming inference on {total} {label} track(s)")
     for index, track in enumerate(tracks, start=1):
+        reset_stream(model)
         values = np.asarray(model.predict_spectrogram(track), dtype=np.float32)
         predictions.append(values)
         if index == total or index % 25 == 0:
@@ -270,11 +304,61 @@ def _predict_tracks(
     return predictions
 
 
-def main() -> int:
-    from microwakeword.data import FeatureHandler
-    from microwakeword.inference import Model
+def reset_stream(model: Any) -> None:
+    """Clear recurrent state between unrelated recordings."""
+    model.reset_stream()
 
+
+def load_near_misses(handler: Any, config: dict, mode: str, limit: int) -> tuple[list[np.ndarray], dict]:
+    """Use held-out explicit hard negatives, never the mined training clips."""
+    tracks, counts = [], {}
+    for feature, provider in zip(config["features"], handler.feature_providers):
+        name = Path(feature.get("features_dir", "")).name
+        if feature.get("truth") or name not in {"generated_negative_features", "reviewed_negative_features"}:
+            continue
+        available = provider.get_mode_size(mode)
+        if not available:
+            continue
+        # Bound every provider equally rather than letting one consume the cap.
+        allowance = max(1, limit // 2)
+        for index, track in enumerate(provider.get_feature_generator(mode, config["spectrogram_length"], truncation_strategy="none")):
+            if index >= allowance:
+                break
+            tracks.append(np.asarray(track))
+            counts[name] = counts.get(name, 0) + 1
+    return tracks, counts
+
+
+def calibration_identity(args: argparse.Namespace) -> str:
+    payload = {key: value for key, value in vars(args).items() if key not in {"output", "reuse_matching"}}
+    for key in ("model", "training_config"):
+        payload[key] = hashlib.sha256(Path(getattr(args, key)).read_bytes()).hexdigest()
+    config = _load_config(Path(args.training_config))
+    payload["validation_features"] = [
+        (str(path.resolve()), path.stat().st_size, path.stat().st_mtime_ns)
+        for feature in config.get("features", [])
+        for directory in ("validation", "validation_ambient", "testing", "testing_ambient")
+        for path in sorted((Path(feature.get("features_dir", "")) / directory).rglob("*")) if path.is_file()
+    ]
+    payload["policy"] = "near-miss-calibration-v1"
+    payload["stream_reset_policy"] = STREAM_RESET_POLICY
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def main() -> int:
     args = parse_args()
+    if args.max_near_misses < 2:
+        raise ValueError("max-near-misses must be at least 2")
+    identity = calibration_identity(args)
+    if args.reuse_matching and Path(args.output).is_file():
+        try:
+            previous = json.loads(Path(args.output).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = {}
+        if previous.get("cache_identity") == identity:
+            print("✅ Reusing matching detector calibration")
+            return 0
+    from microwakeword.data import FeatureHandler
     window_sizes = _parse_window_sizes(args.window_sizes)
     if args.recall_margin < 0 or args.recall_margin > 1:
         raise ValueError("recall-margin must be between 0 and 1")
@@ -315,10 +399,14 @@ def main() -> int:
 
     config = _load_config(config_path)
     config["flags"] = config.get("flags", {})
+    # Mmap providers shuffle their feature indexes. Keep capped hard-negative
+    # subsets identical across baseline and refinement subprocesses.
+    random.seed(24051984)
+    np.random.seed(24051984)
     handler = FeatureHandler(config)
 
     positive_mode, ambient_mode, positive_tracks, ambient_tracks = _load_eval_sets(
-        handler, config
+        handler, config, allow_testing=not args.include_near_misses
     )
 
     print(
@@ -326,9 +414,11 @@ def main() -> int:
         f"{ambient_mode} ambient tracks ({len(ambient_tracks)})"
     )
 
-    model = Model(str(model_path), stride=config["stride"])
+    model = StreamingModel(model_path, stride=config["stride"])
     positive_predictions = _predict_tracks(model, positive_tracks, "positive")
     ambient_predictions = _predict_tracks(model, ambient_tracks, "ambient")
+    near_misses, near_sources = load_near_misses(handler, config, positive_mode, args.max_near_misses) if args.include_near_misses else ([], {})
+    near_predictions = _predict_tracks(model, near_misses, "near-miss") if near_misses else []
 
     candidates: list[dict[str, float]] = []
     best_by_window: list[dict[str, float]] = []
@@ -361,6 +451,7 @@ def main() -> int:
             stride=config["stride"],
             step_seconds=step_seconds,
         )
+        near_maxima = np.asarray([float(np.max(_moving_average(track, window_size))) if len(track) else 0.0 for track in near_predictions])
 
         window_candidates = []
         for cutoff, recall, faph in zip(cutoffs, recall_by_cutoff, faph_by_cutoff):
@@ -371,6 +462,8 @@ def main() -> int:
                 "false_accepts_per_hour": float(faph),
                 "ambient_hours": float(ambient_hours),
             }
+            if len(near_maxima):
+                candidate["near_miss_false_accept_rate"] = float(np.mean(near_maxima > cutoff))
             candidates.append(candidate)
             window_candidates.append(candidate)
 
@@ -412,6 +505,8 @@ def main() -> int:
     )
 
     output = {
+        "cache_identity": identity,
+        "model_sha256": hashlib.sha256(model_path.read_bytes()).hexdigest(),
         "probability_cutoff": best["probability_cutoff"],
         "sliding_window_size": best["sliding_window_size"],
         "target_false_accepts_per_hour": float(args.target_faph),
@@ -422,8 +517,10 @@ def main() -> int:
             "recall": round(best["recall"], 6),
             "false_accepts_per_hour": round(best["false_accepts_per_hour"], 6),
             "ambient_hours": round(best["ambient_hours"], 6),
+            "near_miss_false_accept_rate": best.get("near_miss_false_accept_rate"),
         },
         "evaluation": {
+            "stream_reset_policy": STREAM_RESET_POLICY,
             "positive_dataset": positive_mode,
             "ambient_dataset": ambient_mode,
             "positive_tracks": len(positive_tracks),
@@ -436,6 +533,10 @@ def main() -> int:
             "cutoff_step": float(args.cutoff_step),
             "recall_margin": float(args.recall_margin),
             "preferred_window_size": PREFERRED_WINDOW_SIZE,
+            "near_miss_tracks": len(near_misses),
+            "near_miss_sources": near_sources,
+            "near_miss_dataset": positive_mode if near_misses else None,
+            "selection_seed": 24051984,
         },
         "per_window_best": best_by_window,
         "generated_at": datetime.now(timezone.utc).isoformat(),

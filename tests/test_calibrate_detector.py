@@ -1,6 +1,12 @@
 import importlib.util
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
 
 
 SCRIPT_PATH = (
@@ -82,6 +88,62 @@ class CalibrationSelectionTests(unittest.TestCase):
                 target_faph=0.25,
                 recall_margin=-0.001,
             )
+
+
+class ResourceStateModel:
+    """Simulate a stream whose RESOURCE memory survives reset_all_variables."""
+
+    def __init__(self, model_path, stride=None):
+        self.model_path = model_path
+        self.stride = 2 if stride is None else stride
+        self.memory = 0.0
+        self.model = SimpleNamespace(reset_all_variables=lambda: None)
+
+    def predict_spectrogram(self, features):
+        predictions = []
+        for value in features[:, 0]:
+            self.memory = .5 * self.memory + float(value)
+            predictions.append(self.memory)
+        return predictions
+
+
+class StreamingIsolationTests(unittest.TestCase):
+    def setUp(self):
+        self.modules = patch.dict(sys.modules, {
+            "microwakeword.inference": SimpleNamespace(Model=ResourceStateModel)
+        })
+        self.modules.start()
+        self.addCleanup(self.modules.stop)
+
+    def test_recording_scores_do_not_depend_on_order(self):
+        model = calibrate_detector.StreamingModel("saved.tflite")
+        speech, silence = np.ones((8, 40)), np.zeros((8, 40))
+        forward = calibrate_detector._predict_tracks(model, [speech, silence], "test")
+        reverse = calibrate_detector._predict_tracks(model, [silence, speech], "test")
+        np.testing.assert_array_equal(forward[0], reverse[1])
+        np.testing.assert_array_equal(forward[1], reverse[0])
+        np.testing.assert_array_equal(forward[1], np.zeros(8))
+
+    def test_chunks_in_one_recording_preserve_memory_until_reset(self):
+        model = calibrate_detector.StreamingModel(Path("saved.tflite"), stride=3)
+        model.predict_spectrogram(np.ones((8, 40)))
+        continuation = model.predict_spectrogram(np.zeros((8, 40)))
+        self.assertGreater(continuation[0], 0)
+        calibrate_detector.reset_stream(model)
+        np.testing.assert_array_equal(model.predict_spectrogram(np.zeros((8, 40))), np.zeros(8))
+        self.assertEqual(model.model_path, "saved.tflite")
+        self.assertEqual(model.stride, 3)
+
+    def test_calibration_cache_changes_with_reset_policy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config, model = root / "config.yaml", root / "model.tflite"
+            config.write_text("features: []\n")
+            model.write_bytes(b"model")
+            args = calibrate_detector.parse_args(["--training-config", str(config), "--model", str(model)])
+            corrected = calibrate_detector.calibration_identity(args)
+            with patch.object(calibrate_detector, "STREAM_RESET_POLICY", "reset-all-variables"):
+                self.assertNotEqual(corrected, calibrate_detector.calibration_identity(args))
 
 
 if __name__ == "__main__":

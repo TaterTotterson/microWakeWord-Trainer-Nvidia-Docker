@@ -7,12 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from fastapi.testclient import TestClient
 
 import trainer_server as trainer
-from wake_bundle import publish_micro_wake_word
+from wake_bundle import publish_micro_wake_word, publish_nano_wake_word, publish_open_wake_word, publish_wake_boundary
 from wake_word_library import record_run
 from wake_word_versions import artifact_path, publish_version, published_run_id, validate_version
 
@@ -44,7 +44,7 @@ class WakeWordVersionTests(unittest.TestCase):
             item.stop()
         self.temporary.cleanup()
 
-    def make_version(self, binary, completed_at, code=0):
+    def make_version(self, binary, completed_at, code=0, boundary=None):
         if code == 0:
             model = self.trained / "hey_tater.tflite"
             model.write_bytes(binary)
@@ -55,6 +55,13 @@ class WakeWordVersionTests(unittest.TestCase):
                 metadata={"type": "micro", "wake_word": "hey tater", "model": model.name, "micro": {"probability_cutoff": .9}},
                 model_path=model,
             )
+            if boundary is not None:
+                endpoint = self.trained / "hey_tater.boundary.tflite"
+                endpoint.write_bytes(boundary)
+                publish_wake_boundary(
+                    trained_dir=self.trained, safe_word="hey_tater", phrase="hey tater",
+                    model_path=endpoint, metadata={"threshold": .93},
+                )
         return record_run(
             self.data,
             trained_dir=self.trained,
@@ -77,8 +84,10 @@ class WakeWordVersionTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200, response.text)
             document = response.json()
             micro = document["micro_wake_word"] if field == "json_url" else document
-            self.assertIn(self.first["run_id"], micro["model"])
-            self.assertEqual(self.client.get(micro["model"]).content, b"first-model")
+            self.assertEqual(micro["model"], "hey_tater.tflite")
+            model_url = urljoin(str(response.url), micro["model"])
+            self.assertIn(self.first["run_id"], model_url)
+            self.assertEqual(self.client.get(model_url).content, b"first-model")
             self.assertIn("immutable", response.headers["cache-control"])
 
     def test_selecting_an_older_version_preserves_datasets_and_other_snapshots(self):
@@ -94,7 +103,7 @@ class WakeWordVersionTests(unittest.TestCase):
         self.assertEqual(published_run_id(self.data, self.trained, "hey_tater"), self.first["run_id"])
         self.assertEqual(len(self.history()), 2)
         stable = self.client.get("/api/trained_wake_words/hey_tater.esphome.json")
-        self.assertEqual(self.client.get(stable.json()["model"]).content, b"first-model")
+        self.assertEqual(self.client.get(urljoin(str(stable.url), stable.json()["model"])).content, b"first-model")
 
     def test_current_json_stays_on_committed_version_during_a_new_run(self):
         model = self.trained / "hey_tater.tflite"
@@ -103,7 +112,7 @@ class WakeWordVersionTests(unittest.TestCase):
         trainer.STATE["training"]["running"] = True
         stable = self.client.get("/api/trained_wake_words/hey_tater.wake-bundle.json")
         self.assertEqual(stable.status_code, 200)
-        url = stable.json()["micro_wake_word"]["model"]
+        url = urljoin(str(stable.url), stable.json()["micro_wake_word"]["model"])
         self.assertIn(self.second["run_id"], url)
         self.assertEqual(self.client.get(url).content, b"second-model")
         rows = self.history()
@@ -113,6 +122,75 @@ class WakeWordVersionTests(unittest.TestCase):
         self.assertEqual(library.json()["words"][0]["published_run_id"], self.second["run_id"])
         catalog = self.client.get("/api/trained_wake_words/catalog").json()["wake_words"][0]
         self.assertIn(self.second["run_id"], catalog["model_url"])
+
+    def test_schema_four_boundary_bundle_keeps_bare_filenames_on_both_routes(self):
+        version = self.make_version(b"detector", "2026-11-12T10:00:00+00:00", boundary=b"boundary")
+        saved = f'/api/wake_word_library/hey_tater/runs/{version["run_id"]}/artifacts/hey_tater.wake-bundle.json'
+        expected = json.loads(artifact_path(self.data, "hey_tater", version["run_id"], "hey_tater.wake-bundle.json").read_text())
+        for route in ("/api/trained_wake_words/hey_tater.wake-bundle.json", saved):
+            with self.subTest(route=route):
+                response = self.client.get(route)
+                self.assertEqual(response.status_code, 200, response.text)
+                bundle = response.json()
+                self.assertEqual(bundle, expected)
+                self.assertEqual(bundle["schema_version"], 4)
+                for section, name, binary in (
+                    ("micro_wake_word", "hey_tater.tflite", b"detector"),
+                    ("wake_boundary", "hey_tater.boundary.tflite", b"boundary"),
+                ):
+                    metadata = bundle[section]
+                    self.assertEqual(metadata["model"], name)
+                    self.assertEqual(metadata["model_sha256"], hashlib.sha256(binary).hexdigest())
+                    self.assertEqual(metadata["model_size_bytes"], len(binary))
+                    self.assertEqual(self.client.get(urljoin(str(response.url), name)).content, binary)
+
+    def test_redirect_pins_detector_and_boundary_during_a_new_publication(self):
+        first = self.make_version(b"old-detector", "2026-11-12T10:00:00+00:00", boundary=b"old-boundary")
+        responses = []
+        for suffix in ("wake-bundle.json", "esphome.json"):
+            route = f"/api/trained_wake_words/hey_tater.{suffix}"
+            redirect = self.client.get(route, follow_redirects=False)
+            self.assertEqual(redirect.status_code, 307)
+            self.assertEqual(redirect.headers["cache-control"], "no-store, max-age=0")
+            self.assertIn(first["run_id"], redirect.headers["location"])
+            responses.append(self.client.get(route))
+        self.make_version(b"new-detector", "2026-11-13T10:00:00+00:00", boundary=b"new-boundary")
+        for response in responses:
+            document = response.json()
+            detector = document.get("micro_wake_word", document)
+            self.assertEqual(self.client.get(urljoin(str(response.url), detector["model"])).content, b"old-detector")
+            if "wake_boundary" in document:
+                self.assertEqual(self.client.get(urljoin(str(response.url), document["wake_boundary"]["model"])).content, b"old-boundary")
+        latest = self.client.get("/api/trained_wake_words/hey_tater.wake-bundle.json")
+        self.assertEqual(self.client.get(urljoin(str(latest.url), latest.json()["wake_boundary"]["model"])).content, b"new-boundary")
+
+    def test_companion_models_also_keep_bare_filenames_in_saved_bundles(self):
+        model = self.trained / "hey_tater.oww.onnx"
+        model.write_bytes(b"oww")
+        publish_open_wake_word(
+            trained_dir=self.trained, safe_word="hey_tater", phrase="hey tater", metadata={},
+            artifacts={"onnx": {"file": model.name, "sha256": hashlib.sha256(b"oww").hexdigest(), "size_bytes": 3}},
+            recommended_threshold=.9, recommended_patience=2,
+            recommended_confirmation_threshold=.95, recommended_confirmation_patience=2,
+        )
+        for architecture in ("cnn", "gru"):
+            model = self.trained / f"hey_tater.nww.{architecture}.onnx"
+            model.write_bytes(architecture.encode())
+            publish_nano_wake_word(
+                trained_dir=self.trained, safe_word="hey_tater", phrase="hey tater",
+                architecture=architecture, model_path=model, metadata={},
+            )
+        version = self.make_version(b"detector", "2026-11-12T10:00:00+00:00", boundary=b"boundary")
+        response = self.client.get(f'/api/wake_word_library/hey_tater/runs/{version["run_id"]}/artifacts/hey_tater.wake-bundle.json')
+        self.assertEqual(response.status_code, 200, response.text)
+        bundle = response.json()
+        oww = bundle["open_wake_word"]["artifacts"]["onnx"]
+        self.assertEqual(oww["file"], "hey_tater.oww.onnx")
+        self.assertEqual(self.client.get(urljoin(str(response.url), oww["file"])).content, b"oww")
+        for architecture in ("cnn", "gru"):
+            model = bundle["nano_wake_word"]["variants"][architecture]["model"]
+            self.assertEqual(model, f"hey_tater.nww.{architecture}.onnx")
+            self.assertEqual(self.client.get(urljoin(str(response.url), model)).content, architecture.encode())
 
     def test_direct_cli_publication_still_updates_current_links(self):
         model = self.trained / "hey_tater.tflite"

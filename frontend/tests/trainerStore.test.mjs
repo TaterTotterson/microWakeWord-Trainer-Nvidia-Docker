@@ -13,6 +13,7 @@ async function setup(t) {
   const backend = {
     session: { raw_phrase: "hey tater", safe_word: "hey_tater", language: "en", english_accent: "mixed", tts_mode: "hybrid", training: initial },
     training: initial,
+    overview: { stages: [], running: false },
     samples: { personal: [], negative: [], personal_count: 0, negative_count: 0 },
     captures: { items: [{ saved_as: "clip.wav", capture_scope: "hey_tater", review_wake_word: "hey_tater" }], captured_count: 1 },
     auto: { config: { enabled: false, wake_phrase: "hey tater", schedule_hours: 24 }, state: {} },
@@ -29,6 +30,11 @@ async function setup(t) {
     let payload = {};
     if (path === "/api/session") payload = backend.session;
     else if (path === "/api/train_status") payload = { training: backend.training };
+    else if (path === "/api/training_overview") {
+      if (backend.legacy) return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404, headers: { "Content-Type": "application/json" } });
+      payload = { overview: backend.overview };
+    }
+    else if (path === "/static/training-overview.json") payload = { overview: backend.overview, generated_at: backend.generated_at ?? Date.now() };
     else if (path === "/api/samples") payload = backend.samples;
     else if (path === "/api/captured_audio") payload = backend.captures;
     else if (path === "/api/auto_train") payload = backend.auto;
@@ -109,4 +115,46 @@ test("polling continues detecting new jobs and inbox data when SSE is unavailabl
   assert.equal(env.store.trainer.training.running, true);
   assert.equal(env.store.trainer.captured.captured_count, 3);
   assert.equal(env.store.trainer.liveState, "reconnecting");
+});
+
+
+test("overall stages and accepted samples refresh independently of the batch percentage", async t => {
+  const { store, backend, calls } = await setup(t);
+  store.trainer.training = { running: true, exit_code: null, log_lines: [], safe_word: "hey_tater", run_id: "run1", progress: { label: "Checking speech", percent: 80 } };
+  backend.overview = { running: true, safe_word: "hey_tater", run_id: "run1", completed: 1, remaining: 1,
+    stages: [{ stage: "setup", title: "Prepare", label: "", status: "complete" }, { stage: "speech", title: "Speech", label: "", status: "running" }, { stage: "features", title: "Features", label: "", status: "pending" }],
+    speech: { accepted: 25, target: 100, percent: 25, complete: false } };
+  t.mock.method(Date, "now", () => 200000);
+  await store.refreshTrainingOverview();
+  assert.equal(store.trainer.trainingOverview.speech.accepted, 25);
+  assert.equal(store.trainer.trainingOverview.stages[2].status, "pending");
+  assert.equal(store.trainer.training.progress.percent, 80);
+  const before = calls.filter(call => call.path === "/api/training_overview").length;
+  await store.refreshTrainingOverview();
+  assert.equal(calls.filter(call => call.path === "/api/training_overview").length, before, "large directories are not scanned on every live tick");
+});
+
+test("a response from the previous run cannot replace the active overview", async t => {
+  const { store, backend } = await setup(t);
+  store.trainer.training = { running: true, exit_code: null, log_lines: [], safe_word: "hey_tater", run_id: "new" };
+  store.trainer.trainingOverview = null;
+  backend.overview = { running: true, safe_word: "hey_tater", run_id: "old", stages: [] };
+  t.mock.method(Date, "now", () => 200000);
+  await store.refreshTrainingOverview();
+  assert.equal(store.trainer.trainingOverview, null);
+});
+
+test("an already-running server accepts fresh observer snapshots and ignores stale ones", async t => {
+  const { store, backend, calls } = await setup(t);
+  backend.legacy = true;
+  backend.overview = { running: false, stages: [{ stage: "setup", title: "Prepare", label: "", status: "complete" }] };
+  t.mock.method(Date, "now", () => 200000);
+  await store.refreshTrainingOverview();
+  assert.equal(store.trainer.trainingOverview.stages.length, 1);
+  assert.ok(calls.some(call => call.path === "/static/training-overview.json"));
+  store.trainer.trainingOverview = null;
+  backend.generated_at = 100000;
+  t.mock.method(Date, "now", () => 220000);
+  await store.refreshTrainingOverview();
+  assert.equal(store.trainer.trainingOverview, null);
 });

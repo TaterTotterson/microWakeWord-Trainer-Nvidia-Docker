@@ -14,6 +14,10 @@ import sys
 import unicodedata
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from voice_mix import SAMPLE_METADATA_NAME, VOICE_MIX_VERSION, child_voice_mix_enabled, read_sample_metadata
+from cli.child_voice_data import DATA_VERSION
+
 
 MANIFEST_NAME = ".generation_manifest.json"
 MAX_TOTAL_SAMPLES = 2048
@@ -70,6 +74,13 @@ def cache_is_ready(root: Path, signature: dict[str, object], expected_count: int
     except (OSError, json.JSONDecodeError):
         return False
     combined = root / "combined"
+    if child_voice_mix_enabled(signature.get("child_voice_mix", "off"), str(signature.get("language", "")), str(signature.get("tts_mode", ""))):
+        try:
+            rows = read_sample_metadata(combined)
+            if len(rows) != expected_count or set(rows) != {path.name for path in combined.glob("*.wav")}:
+                return False
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
     return manifest.get("signature") == signature and len(list(combined.glob("*.wav"))) == expected_count
 
 
@@ -90,6 +101,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--language", default="en")
     result.add_argument("--english-accent", default="mixed")
     result.add_argument("--tts-mode", default="modern")
+    result.add_argument("--child-voice-mix", choices=("balanced", "off"), default=os.environ.get("MWW_CHILD_VOICE_MIX", "balanced"))
     result.add_argument("--batch-size", type=int, default=8)
     result.add_argument("--voice-count", type=int, default=128)
     result.add_argument("--ffmpeg", default=shutil.which("ffmpeg") or "ffmpeg")
@@ -122,6 +134,9 @@ def main() -> int:
         "tts_mode": args.tts_mode,
         "batch_size": args.batch_size,
         "voice_count": args.voice_count,
+        "child_voice_mix": args.child_voice_mix,
+        "voice_mix_version": VOICE_MIX_VERSION,
+        "reference_data_version": DATA_VERSION,
         "generator_sha256": file_digest(generator_script),
     }
     if cache_is_ready(root, signature, expected_count):
@@ -150,6 +165,7 @@ def main() -> int:
             "--language", args.language,
             "--english-accent", args.english_accent,
             "--tts-mode", args.tts_mode,
+            "--child-voice-mix", args.child_voice_mix,
             "--samples", str(samples_per_phrase),
             "--batch-size", str(args.batch_size),
             "--voice-count", str(args.voice_count),
@@ -169,9 +185,18 @@ def main() -> int:
     build_dir = root / ".combined.build"
     shutil.rmtree(build_dir, ignore_errors=True)
     build_dir.mkdir(parents=True)
+    metadata_rows = []
     for slug, files in phrase_files:
+        metadata = read_sample_metadata(files[0].parent) if files else {}
         for index, source in enumerate(files):
-            link_or_copy(source, build_dir / f"{slug}_{index:04d}.wav")
+            name = f"{slug}_{index:04d}.wav"
+            link_or_copy(source, build_dir / name)
+            if source.name in metadata:
+                metadata_rows.append({**metadata[source.name], "file": name})
+    if metadata_rows:
+        if len(metadata_rows) != expected_count:
+            raise RuntimeError("Generated negative speaker metadata is incomplete")
+        (build_dir / SAMPLE_METADATA_NAME).write_text("".join(json.dumps(row) + "\n" for row in metadata_rows), encoding="utf-8")
     combined = root / "combined"
     old_combined = root / ".combined.previous"
     shutil.rmtree(old_combined, ignore_errors=True)

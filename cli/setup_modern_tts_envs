@@ -10,9 +10,9 @@ source "${PROGDIR}/shell.functions"
 
 ENGINE="${ENGINE:-${POSITIONAL_ARGS[0]:-}}"
 case "${ENGINE}" in
-    omnivoice|qwen3|moss) ;;
+    pocket|qwen3) ;;
     *)
-        echo "Usage: setup_modern_tts_envs --engine=<omnivoice|qwen3|moss> [--data-dir=/data]" >&2
+        echo "Usage: setup_modern_tts_envs --engine=<pocket|qwen3> [--data-dir=/data]" >&2
         exit 2
         ;;
 esac
@@ -34,12 +34,12 @@ MARKER="${VENV}/.stack-version"
 mkdir -p "${TTS_ROOT}" "${DATA_DIR}/.cache/huggingface"
 
 case "${ENGINE}" in
-    omnivoice)
-        TORCH_VERSION="2.8.0"
-        TORCHAUDIO_VERSION="2.8.0"
-        PACKAGE_SPEC="git+https://github.com/k2-fsa/OmniVoice.git@28bc0889d92110491d726a9c79f26a895db5a074"
-        IMPORT_NAME="omnivoice"
-        STACK_ID="${STACK_VERSION}:omnivoice-28bc088:torch-${TORCH_VERSION}"
+    pocket)
+        TORCH_VERSION="2.9.1"
+        PACKAGE_SPEC="pocket-tts==4.0.1"
+        IMPORT_NAME="pocket_tts"
+        STACK_ID="${STACK_VERSION}:pocket-tts-4.0.1:torch-${TORCH_VERSION}:cpu"
+        GPU=false
         ;;
     qwen3)
         TORCH_VERSION="2.9.1"
@@ -47,13 +47,6 @@ case "${ENGINE}" in
         PACKAGE_SPEC="qwen-tts==0.1.1"
         IMPORT_NAME="qwen_tts"
         STACK_ID="${STACK_VERSION}:qwen-tts-0.1.1:torch-${TORCH_VERSION}"
-        ;;
-    moss)
-        TORCH_VERSION="2.7.0"
-        TORCHAUDIO_VERSION="2.7.0"
-        PACKAGE_SPEC="git+https://github.com/OpenMOSS/MOSS-TTS-Nano.git@cc7bdf19c7639c0870dab22045a33b442760f6be"
-        IMPORT_NAME="moss_tts_nano"
-        STACK_ID="${STACK_VERSION}:moss-cc7bdf1:torch-${TORCH_VERSION}"
         ;;
 esac
 
@@ -67,6 +60,12 @@ import sys
 import torch
 
 importlib.import_module(sys.argv[1])
+if sys.argv[1] == "pocket_tts":
+    from importlib.metadata import version
+    import soundfile
+    assert version("pocket-tts") == "4.0.1"
+    assert torch.__version__.split("+")[0] == "2.9.1"
+    raise SystemExit(0)
 expect_cuda = sys.argv[2].lower() == "true"
 if expect_cuda and not torch.cuda.is_available():
     raise SystemExit("NVIDIA GPU was detected but this environment cannot use CUDA")
@@ -86,7 +85,10 @@ rm -rf "${VENV}"
 PY="${VENV}/bin/python"
 "${PY}" -m pip install -U pip setuptools wheel
 
-if ${GPU} ; then
+if [ "${ENGINE}" = "pocket" ]; then
+    echo "→ Installing CPU torch ${TORCH_VERSION} for Pocket TTS"
+    "${PY}" -m pip install "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cpu
+elif ${GPU} ; then
     TORCH_INDEX="${MWW_TTS_TORCH_INDEX:-https://download.pytorch.org/whl/cu128}"
     echo "→ Installing CUDA torch ${TORCH_VERSION} from ${TORCH_INDEX}"
     "${PY}" -m pip install \
@@ -101,7 +103,7 @@ else
 fi
 
 echo "→ Installing ${PACKAGE_SPEC}"
-"${PY}" -m pip install "${PACKAGE_SPEC}" "huggingface_hub[hf_xet]"
+"${PY}" -m pip install "${PACKAGE_SPEC}" "huggingface_hub[hf_xet]" soundfile
 
 printf '%s\n' "${STACK_ID}" > "${MARKER}"
 

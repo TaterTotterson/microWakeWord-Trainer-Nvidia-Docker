@@ -14,6 +14,10 @@ models with an NVIDIA GPU in Docker, with a per-word **wake-boundary model**
 for compatible satellites. Use the guided UI to add recordings, train, compare
 versions, and copy the JSON links for your devices.
 
+## Release 48
+
+Age-balanced English child/teen/adult voices, Qwen and Pocket cloning, bounded false-wake refinement, corrected calibration state, and a cleaner pipeline overview. See [what changed](WHATS_NEW.md) for all updates and fixes.
+
 ## Use your models with Tater or Home Assistant
 
 Choose the satellite firmware for your hardware, then manage its wake words in
@@ -44,9 +48,15 @@ docker run -d --name wakeword-trainer \
   --shm-size=8g \
   --network host \
   -e REC_PORT=8789 \
+  -e HF_TOKEN \
   -v "$(pwd)/trainer-data:/data" \
   ghcr.io/tatertotterson/microwakeword:latest
 ```
+
+Pocket voice cloning requires a Hugging Face token with access to
+[kyutai/pocket-tts](https://huggingface.co/kyutai/pocket-tts). Accept the model
+conditions, then export `HF_TOKEN` on the host before starting the container.
+The `-e HF_TOKEN` option above passes it through without putting its value in the command.
 
 Open **http://localhost:8789**, then choose **Create a wake word**.
 From another device, use the trainer host's LAN address and the same port.
@@ -59,7 +69,7 @@ That image uses the unofficial
 [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
 licensed **CC BY-NC 4.0**.
 
-To pin a release, use `:v47.9` or `:v47.9-blackwell` instead of a rolling tag.
+To pin a release, use `:v48` or `:v48-blackwell` instead of a rolling tag.
 To update, pull the chosen tag and recreate the container with the same data
 mount. The first training run downloads models and datasets and needs extra
 time and disk space; later runs reuse the cached files.

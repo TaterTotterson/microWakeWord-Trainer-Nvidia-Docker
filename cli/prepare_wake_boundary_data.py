@@ -8,10 +8,14 @@ import hashlib
 import json
 import random
 import shutil
+import sys
 import wave
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from voice_mix import SAMPLE_METADATA_NAME, read_sample_metadata, speaker_split
 
 SAMPLE_RATE = 16000
 MIN_TAIL_SAMPLES = SAMPLE_RATE // 4
@@ -63,6 +67,13 @@ def write_pcm16(path: Path, pcm: bytes) -> None:
 
 
 def build(positive_dirs: list[Path], output_dir: Path, variants: int) -> dict[str, object]:
+    metadata = {}
+    has_speaker_metadata = False
+    for directory in positive_dirs:
+        source_rows = read_sample_metadata(directory)
+        has_speaker_metadata = has_speaker_metadata or bool(source_rows)
+        for name, row in source_rows.items():
+            metadata[(directory / name).resolve()] = row
     sources = sorted({
         path.resolve()
         for directory in positive_dirs
@@ -83,15 +94,25 @@ def build(positive_dirs: list[Path], output_dir: Path, variants: int) -> dict[st
     if len(clips) < 2:
         raise RuntimeError("wake boundary training could not read two usable positive WAV files")
 
+    split_clips = {"train": [], "validation": [], "test": []}
+    if has_speaker_metadata:
+        for source, pcm, digest in clips:
+            if source not in metadata:
+                identity = f"personal:{source.parent.resolve()}"
+                metadata[source] = {"speaker_id": identity, "split": speaker_split(identity), "dataset": "personal", "age_group": "unknown"}
+            split_clips[metadata[source]["split"]].append((source, pcm, digest))
+
     temporary = output_dir.with_name(output_dir.name + ".tmp")
     if temporary.exists():
         shutil.rmtree(temporary)
     temporary.mkdir(parents=True)
 
     rows: list[dict[str, object]] = []
+    sample_metadata = []
     for wake_index, (wake_path, wake_pcm, wake_sha256) in enumerate(clips):
         for variant in range(max(1, variants)):
-            tail_path, tail_pcm, tail_sha256 = clips[(wake_index + 1 + variant * 17) % len(clips)]
+            tail_pool = split_clips[metadata[wake_path]["split"]] if has_speaker_metadata else clips
+            tail_path, tail_pcm, tail_sha256 = tail_pool[(wake_index + 1 + variant * 17) % len(tail_pool)]
             tail_samples = len(tail_pcm) // 2
             wanted = min(MAX_TAIL_SAMPLES, max(MIN_TAIL_SAMPLES, tail_samples // 2))
             rng = random.Random((wake_index + 1) * 1009 + variant * 9176)
@@ -110,11 +131,15 @@ def build(positive_dirs: list[Path], output_dir: Path, variants: int) -> dict[st
                 "wake_sha256": wake_sha256,
                 "tail_sha256": tail_sha256,
             })
+            if has_speaker_metadata:
+                rows[-1]["split"] = metadata[wake_path]["split"]
+                rows[-1]["tail_split"] = metadata[tail_path]["split"]
+                sample_metadata.append({**metadata[wake_path], "file": name})
 
     identity = hashlib.sha256(
         "\n".join(
             f"{row['wake_source']}:{row['tail_source']}:{row['wake_samples']}:"
-            f"{row['tail_samples']}:{row['wake_sha256']}:{row['tail_sha256']}"
+            f"{row['tail_samples']}:{row['wake_sha256']}:{row['tail_sha256']}:{row.get('split', '')}"
             for row in rows
         ).encode()
     ).hexdigest()
@@ -129,6 +154,8 @@ def build(positive_dirs: list[Path], output_dir: Path, variants: int) -> dict[st
     (temporary / ".generation_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
+    if sample_metadata:
+        (temporary / SAMPLE_METADATA_NAME).write_text("".join(json.dumps(row) + "\n" for row in sample_metadata), encoding="utf-8")
     existing_manifest = output_dir / ".generation_manifest.json"
     if existing_manifest.is_file():
         try:

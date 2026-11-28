@@ -4,7 +4,7 @@ set -euo pipefail
 PROGPATH="$(realpath "$0")"
 PROGDIR="$(dirname "${PROGPATH}")"
 
-KNOWN_ARGS=( samples batch-size data-dir language english-accent tts-mode tts-voice-count )
+KNOWN_ARGS=( samples batch-size data-dir language english-accent tts-mode tts-voice-count child-voice-mix )
 # shellcheck source=/dev/null
 source "${PROGDIR}/shell.functions"
 WAKE_WORD="${POSITIONAL_ARGS[0]:-}"
@@ -19,7 +19,7 @@ if [ "${HELP}" == "true" ] || [ -z "${WAKE_WORD}" ] ; then
 Usage: $0 [ --samples=<samples> ] [ --batch-size=<batch_size> ]
           [ --language=<lang> ] [ --english-accent=<accent> ]
           [ --tts-mode=<modern|hybrid|piper> ]
-          [ --tts-voice-count=<voices> ] <wake_word>
+          [ --tts-voice-count=<voices> ] [ --child-voice-mix=<balanced|off> ] <wake_word>
 
 --samples:            Number of samples to generate. Default: ${DEFAULT_SAMPLES}
 --batch-size:         Generation batch size. Default: ${DEFAULT_BATCH_SIZE}
@@ -27,6 +27,7 @@ Usage: $0 [ --samples=<samples> ] [ --batch-size=<batch_size> ]
 --english-accent:     English accent emphasis. Default: ${DEFAULT_ENGLISH_ACCENT}
 --tts-mode:           modern, hybrid, or piper. Default: ${DEFAULT_TTS_MODE}
 --tts-voice-count:    Deprecated compatibility option; direct generation ignores it.
+--child-voice-mix:    balanced (50% children, 10% teens, 40% adults) or off.
 <wake_word>           Required phrase to synthesize.
 EOF
     exit 1
@@ -39,6 +40,7 @@ case "${TTS_MODE}" in
         exit 2
         ;;
 esac
+case "${CHILD_VOICE_MIX}" in balanced|off) ;; *) echo "ERROR: --child-voice-mix must be balanced or off." >&2; exit 2 ;; esac
 
 LANGUAGE="$(echo "${LANGUAGE}" | tr '[:upper:]' '[:lower:]')"
 ENGLISH_ACCENT="$(echo "${ENGLISH_ACCENT}" | tr '[:upper:] -' '[:lower:]__')"
@@ -67,6 +69,7 @@ python3 "${PROGDIR}/tts_generate_samples.py" "${WAKE_WORD}" \
     --english-accent="${ENGLISH_ACCENT}" \
     --tts-mode="${TTS_MODE}" \
     --voice-count="${TTS_VOICE_COUNT}" \
+    --child-voice-mix="${CHILD_VOICE_MIX}" \
     --data-dir="${DATA_DIR}" \
     --output-dir="${SAMPLES_DIR}"
 

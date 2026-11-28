@@ -1,6 +1,6 @@
 """Shared modern-TTS catalog and routing helpers.
 
-This module intentionally has no third-party dependencies.  It is imported by
+This module intentionally has no third-party dependencies. It is imported by
 the web server, the shell-facing generator, and unit tests before any of the
 large model environments have been installed.
 """
@@ -14,7 +14,11 @@ TTS_MODE_MODERN = "modern"
 TTS_MODE_HYBRID = "hybrid"
 TTS_MODE_PIPER = "piper"
 TTS_MODES = (TTS_MODE_MODERN, TTS_MODE_HYBRID, TTS_MODE_PIPER)
+# Use Piper as an additional source whenever a compatible local model is
+# available; routing automatically falls back to the modern providers when it
+# is not.
 DEFAULT_TTS_MODE = TTS_MODE_HYBRID
+ACTIVE_TTS_POLICY = "qwen-pocket-v1"
 
 # English is one TTS language, while these values control the accent mix used
 # by providers that can follow a style instruction or clone a reference. The
@@ -39,15 +43,34 @@ MIXED_ENGLISH_ACCENTS = tuple(
 ENGINE_OMNIVOICE = "omnivoice"
 ENGINE_QWEN3 = "qwen3"
 ENGINE_MOSS = "moss"
+ENGINE_POCKET = "pocket"
 ENGINE_PIPER = "piper"
-MODERN_ENGINES = (ENGINE_OMNIVOICE, ENGINE_QWEN3, ENGINE_MOSS)
+MODERN_ENGINES = (ENGINE_QWEN3, ENGINE_POCKET)
+
+POCKET_LANGUAGES = {
+    "en": "English", "fr": "French", "de": "German",
+    "it": "Italian", "pt": "Portuguese", "es": "Spanish",
+}
+
+
+def preserve_huggingface_login(environment: dict[str, str]) -> None:
+    """Retain an existing login before moving model downloads into trainer data."""
+    from pathlib import Path
+
+    if environment.get("HF_TOKEN_PATH") or environment.get("HF_TOKEN"):
+        return
+    original_home = environment.get("HF_HOME")
+    if not original_home:
+        original_home = str(Path(environment.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "huggingface")
+    token_path = Path(original_home).expanduser() / "token"
+    if token_path.is_file():
+        environment["HF_TOKEN_PATH"] = str(token_path)
 
 # Friendly/common codes whose OmniVoice IDs follow the model's catalog IDs.
 OMNIVOICE_LANGUAGE_ALIASES = {
     "ar": "arb",  # Standard Arabic
     "ne": "npi",  # Nepali
 }
-
 
 QWEN_LANGUAGES = {
     "zh": "Chinese",
@@ -86,9 +109,8 @@ MOSS_LANGUAGES = {
     "tr": "Turkish",
 }
 
-# Used when the live OmniVoice catalog has not been downloaded yet.  The web
-# server expands this to the full upstream catalog (currently 646 languages)
-# and persists it under /data/.cache.
+# Used when the live OmniVoice catalog has not been downloaded yet. The web
+# server expands this to the full upstream catalog and persists it locally.
 COMMON_OMNIVOICE_LANGUAGES = {
     **QWEN_LANGUAGES,
     **MOSS_LANGUAGES,
@@ -143,11 +165,11 @@ COMMON_OMNIVOICE_LANGUAGES = {
     "zu": "Zulu",
 }
 
-QWEN_LANGUAGE_NAMES = {code: name for code, name in QWEN_LANGUAGES.items()}
+QWEN_LANGUAGE_NAMES = dict(QWEN_LANGUAGES)
 
 
 def parse_omnivoice_catalog(markdown: str) -> dict[str, dict[str, object]]:
-    """Parse the upstream Markdown language table without third-party packages."""
+    """Parse the upstream Markdown language table without dependencies."""
 
     entries: dict[str, dict[str, object]] = {}
     for line in str(markdown or "").splitlines():
@@ -158,7 +180,10 @@ def parse_omnivoice_catalog(markdown: str) -> dict[str, dict[str, object]]:
             continue
         name, code, iso_code, duration_text = cells[1:5]
         code = code.strip().lower().replace("-", "_")
-        if not code or any(character not in "abcdefghijklmnopqrstuvwxyz0123456789_" for character in code):
+        if not code or any(
+            character not in "abcdefghijklmnopqrstuvwxyz0123456789_"
+            for character in code
+        ):
             continue
         try:
             duration_hours = float(duration_text.replace(",", ""))
@@ -218,14 +243,14 @@ def language_for_engine(engine: str, language: str) -> str:
 
 
 def modern_engines_for_language(language: str) -> list[str]:
-    """Return modern engines ordered from broadest to most specialized."""
+    """Return active providers only; retired engines cannot enter refills."""
 
     code = str(language or "en").strip().lower().replace("-", "_")
-    engines = [ENGINE_OMNIVOICE]
+    engines = []
     if code in QWEN_LANGUAGES:
         engines.append(ENGINE_QWEN3)
-    if code in MOSS_LANGUAGES:
-        engines.append(ENGINE_MOSS)
+    if code in POCKET_LANGUAGES:
+        engines.append(ENGINE_POCKET)
     return engines
 
 
@@ -247,9 +272,9 @@ def engines_for_language(
 
 def quality_for_engines(engines: Iterable[str]) -> str:
     engine_set = set(engines)
-    if ENGINE_QWEN3 in engine_set and ENGINE_MOSS in engine_set:
+    if ENGINE_QWEN3 in engine_set and ENGINE_POCKET in engine_set:
         return "recommended"
-    if ENGINE_MOSS in engine_set:
+    if engine_set.intersection(MODERN_ENGINES):
         return "supported"
     if ENGINE_OMNIVOICE in engine_set:
         return "experimental"

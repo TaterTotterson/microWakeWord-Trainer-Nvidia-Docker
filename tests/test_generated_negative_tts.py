@@ -43,6 +43,7 @@ class GeneratedNegativeTtsTests(unittest.TestCase):
                 str(SCRIPT), "--phrases-json", json.dumps(["hey later", "Hey Later", "hey tater", "okay tater"]),
                 "--target-phrase", "hey tater", "--root-dir", str(output),
                 "--generator-script", str(generator), "--data-dir", str(root),
+                "--child-voice-mix", "off",
             ]
             with mock.patch.object(sys, "argv", argv), mock.patch.object(module.subprocess, "run", side_effect=fake_run) as run:
                 self.assertEqual(module.main(), 0)
