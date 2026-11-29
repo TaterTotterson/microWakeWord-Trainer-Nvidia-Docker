@@ -393,6 +393,7 @@ class Generator(BalancedVoiceGeneration):
         self.prepared_balanced_paths: set[Path] = set()
         self.normalization_rejections = Counter()
         self.actual_counts: dict[str, int] = {}
+        self.environment_failures: dict[str, str] = {}
         self.reference_qa_batch = 0
         self.accepted_hashes: set[str] = set()
         self.direct_attempt = Counter()
@@ -501,14 +502,22 @@ class Generator(BalancedVoiceGeneration):
     def ensure_environment(self, engine: str) -> Path:
         if engine == ENGINE_PIPER:
             return self.data_dir / ".venv" / "bin" / "python"
-        run(
-            [
-                str(ROOT_DIR / "cli" / "setup_modern_tts_envs"),
-                f"--engine={engine}",
-                f"--data-dir={self.data_dir}",
-            ],
-            env=self.env,
-        )
+        if engine in self.environment_failures:
+            raise RuntimeError(self.environment_failures[engine])
+        try:
+            run(
+                [
+                    str(ROOT_DIR / "cli" / "setup_modern_tts_envs"),
+                    f"--engine={engine}",
+                    f"--data-dir={self.data_dir}",
+                ],
+                env=self.env,
+            )
+        except subprocess.CalledProcessError as error:
+            message = (f"{engine} environment setup failed; skipping repeated setup attempts for this run. "
+                       f"See its earlier error and {self.tts_envs / ('.' + engine + '-runtime-check.log')}.")
+            self.environment_failures[engine] = message
+            raise RuntimeError(message) from error
         python = self.tts_envs / engine / "bin" / "python"
         if not python.is_file():
             raise RuntimeError(f"Missing {engine} Python environment: {python}")

@@ -50,15 +50,21 @@ case "${ENGINE}" in
         ;;
 esac
 
-environment_ready() {
+CHECK_LOG="${TTS_ROOT}/.${ENGINE}-runtime-check.log"
+
+stack_is_installed() {
     [ -x "${VENV}/bin/python" ] || return 1
     [ -f "${MARKER}" ] || return 1
     [ "$(cat "${MARKER}")" = "${STACK_ID}" ] || return 1
-    "${VENV}/bin/python" - "${IMPORT_NAME}" "${GPU}" <<'PY' >/dev/null 2>&1
+}
+
+runtime_ready() {
+    "${VENV}/bin/python" - "${IMPORT_NAME}" "${GPU}" >"${CHECK_LOG}" 2>&1 <<'RUNTIME_CHECK'
 import importlib
 import sys
 import torch
 
+print(f"Torch {torch.__version__}; built CUDA: {torch.version.cuda}; CUDA available: {torch.cuda.is_available()}", flush=True)
 importlib.import_module(sys.argv[1])
 if sys.argv[1] == "pocket_tts":
     from importlib.metadata import version
@@ -69,17 +75,30 @@ if sys.argv[1] == "pocket_tts":
     assert version("pocket-tts") == "4.0.1"
     assert torch.__version__.split("+")[0] == "2.9.1"
     raise SystemExit(0)
+from qwen_tts import Qwen3TTSModel
 expect_cuda = sys.argv[2].lower() == "true"
 if expect_cuda and not torch.cuda.is_available():
     raise SystemExit("NVIDIA GPU was detected but this environment cannot use CUDA")
 if torch.cuda.is_available():
     torch.zeros(1, device="cuda")
-PY
+    torch.cuda.synchronize()
+RUNTIME_CHECK
 }
 
-if environment_ready ; then
-    echo "✅ Reusing ${ENGINE} TTS environment: ${VENV}"
-    exit 0
+report_runtime_failure() {
+    echo "❌ ${ENGINE} environment failed its import/CUDA check. Underlying error:" >&2
+    cat "${CHECK_LOG}" >&2
+    echo "Diagnostic log: ${CHECK_LOG}" >&2
+    echo "The installed environment is preserved; fix the reported import/CUDA issue before retrying." >&2
+}
+
+if stack_is_installed; then
+    if runtime_ready; then
+        echo "✅ Reusing ${ENGINE} TTS environment: ${VENV}"
+        exit 0
+    fi
+    report_runtime_failure
+    exit 1
 fi
 
 echo "===== Preparing isolated ${ENGINE} TTS environment ====="
@@ -115,8 +134,8 @@ fi
 
 printf '%s\n' "${STACK_ID}" > "${MARKER}"
 
-if ! environment_ready ; then
-    echo "❌ ${ENGINE} environment failed its import/CUDA check." >&2
+if ! runtime_ready; then
+    report_runtime_failure
     exit 1
 fi
 
