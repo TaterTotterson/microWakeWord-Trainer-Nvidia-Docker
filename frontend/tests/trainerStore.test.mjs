@@ -20,6 +20,7 @@ async function setup(t) {
     words: [{ safe_word: "hey_tater", phrase: "hey tater", run_count: 1, published_run_id: "old", latest_run: { run_id: "old" }, dataset_size_bytes: 123 }],
     runs: [{ run_id: "old", safe_word: "hey_tater", is_current: true, completed_at: "2026-11-18" }],
     catalog: [],
+    pocket: { ready: true },
   };
   const calls = [];
   env.host.confirm = () => true;
@@ -29,6 +30,8 @@ async function setup(t) {
     calls.push({ path, options });
     let payload = {};
     if (path === "/api/session") payload = backend.session;
+    else if (path.startsWith("/api/pocket/status?")) payload = backend.pocket;
+    else if (path === "/api/train") payload = { ok: true };
     else if (path === "/api/train_status") payload = { training: backend.training };
     else if (path === "/api/training_overview") {
       if (backend.legacy) return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404, headers: { "Content-Type": "application/json" } });
@@ -172,4 +175,34 @@ test("lightweight mode routes Piper and Pocket and migrates modern-only selectio
   assert.equal(store.trainer.ttsMode, "piper_pocket");
   store.trainer.ttsMode = "hybrid";
   assert.match(store.ttsRoute.value, /Qwen3/);
+});
+
+test("Pocket training opens guided setup before starting when cloning is not ready", async t => {
+  const { backend, store, calls } = await setup(t);
+  backend.pocket.ready = false;
+  store.trainer.ttsMode = "piper_pocket";
+  await store.startTraining();
+  assert.equal(store.trainer.pocketSetupOpen, true);
+  assert.equal(store.trainer.training.running, false);
+  assert.equal(calls.some(call => call.path === "/api/train"), false);
+});
+
+test("verified Pocket setup allows the requested training to start", async t => {
+  const { backend, store, calls } = await setup(t);
+  backend.samples.personal_count = 1;
+  await store.startTraining();
+  assert.equal(calls.some(call => call.path === "/api/train"), true);
+  assert.equal(store.trainer.training.running, true);
+  assert.equal(store.trainer.pocketSetupOpen, false);
+});
+
+test("Piper-only training does not require Pocket agreement or login", async t => {
+  const { backend, store, calls } = await setup(t);
+  backend.pocket.ready = false;
+  backend.samples.personal_count = 1;
+  backend.session.tts_mode = "piper";
+  store.trainer.ttsMode = "piper";
+  await store.startTraining();
+  assert.equal(calls.some(call => call.path.startsWith("/api/pocket/")), false);
+  assert.equal(calls.some(call => call.path === "/api/train"), true);
 });

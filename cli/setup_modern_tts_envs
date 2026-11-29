@@ -63,6 +63,9 @@ importlib.import_module(sys.argv[1])
 if sys.argv[1] == "pocket_tts":
     from importlib.metadata import version
     import soundfile
+    from huggingface_hub.utils._oauth_device import request_device_code, poll_device_token
+    from huggingface_hub._login import _save_oauth_token
+    assert version("huggingface_hub") == "2.5.0"
     assert version("pocket-tts") == "4.0.1"
     assert torch.__version__.split("+")[0] == "2.9.1"
     raise SystemExit(0)
@@ -103,7 +106,12 @@ else
 fi
 
 echo "→ Installing ${PACKAGE_SPEC}"
-"${PY}" -m pip install "${PACKAGE_SPEC}" "huggingface_hub[hf_xet]" soundfile
+"${PY}" -m pip install "${PACKAGE_SPEC}" soundfile
+if [ "${ENGINE}" = "pocket" ]; then
+    "${PY}" -m pip install "huggingface_hub==2.5.0"
+else
+    "${PY}" -m pip install "huggingface_hub[hf_xet]"
+fi
 
 printf '%s\n' "${STACK_ID}" > "${MARKER}"
 

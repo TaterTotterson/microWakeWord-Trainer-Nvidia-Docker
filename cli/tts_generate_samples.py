@@ -379,8 +379,12 @@ class Generator(BalancedVoiceGeneration):
         self.omnivoice_language = language_for_engine(ENGINE_OMNIVOICE, args.language)
         self.env = dict(os.environ)
         from tts_config import preserve_huggingface_login
+        persisted_login = self.hf_home / "token"
+        if not self.env.get("HF_TOKEN_PATH") and not self.env.get("HF_TOKEN") and persisted_login.is_file():
+            self.env["HF_TOKEN_PATH"] = str(persisted_login)
         preserve_huggingface_login(self.env)
         self.env["HF_HOME"] = str(self.hf_home)
+        self.env["HF_HUB_CACHE"] = str(self.hf_home / "hub")
         self.env["HUGGINGFACE_HUB_CACHE"] = str(self.hf_home / "hub")
         self.speed_by_path: dict[Path, float] = {}
         self.pitch_by_path: dict[Path, float] = {}

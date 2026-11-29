@@ -45,6 +45,8 @@ COPY --chown=root:root --chmod=0755 \
 
 COPY --chown=root:root --chmod=0644 \
     tts_config.py \
+    pocket_setup.py \
+    watcher_process.py \
     voice_mix.py \
     mww_hard_negatives.py \
     nanowakeword_stage.py \

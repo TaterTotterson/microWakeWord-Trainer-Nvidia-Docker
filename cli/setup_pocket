@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+PROGDIR="$(cd "$(dirname "$0")" && pwd)"
+KNOWN_ARGS=( data-dir language check )
+source "${PROGDIR}/shell.functions"
+if [ "${HELP}" = "true" ] || [ ${#UNKNOWN_ARGS[@]} -gt 0 ]; then
+    echo "Usage: setup_pocket [--data-dir=/data] [--language=en] [--check]"
+    echo "Accept https://huggingface.co/kyutai/pocket-tts, then approve the displayed pairing code in your browser."
+    exit 0
+fi
+case "${LANGUAGE}" in en|fr|de|it|pt|es) ;; *) echo "Unsupported Pocket language: ${LANGUAGE}" >&2; exit 2 ;; esac
+"${PROGDIR}/setup_modern_tts_envs" --engine=pocket --data-dir="${DATA_DIR}"
+export HF_HOME="${DATA_DIR}/.cache/huggingface"
+export HF_TOKEN_PATH="${HF_TOKEN_PATH:-${HF_HOME}/token}"
+export HF_HUB_CACHE="${HF_HOME}/hub"
+export HUGGINGFACE_HUB_CACHE="${HF_HUB_CACHE}"
+action=connect
+if [ "${CHECK:-false}" = "true" ]; then action=check; fi
+exec "${DATA_DIR}/tts-envs/pocket/bin/python" "${PROGDIR}/pocket_setup_worker.py"     --action="${action}" --language="${LANGUAGE}"     --marker="${DATA_DIR}/tts-envs/pocket/.cloning-ready-${LANGUAGE}.json" --human

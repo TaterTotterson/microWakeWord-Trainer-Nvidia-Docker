@@ -1,3 +1,5 @@
+- Hide the Pocket setup card after its model is verified; keep agreement, sign-in and download controls available from More → Pocket setup on every page.
+- Add guided Pocket agreement, browser pairing and verified cloning downloads inside Docker. Persist the login and model in /data, add a command-line pairing tool, and keep authorization codes in the browser that started setup.
 - Replace Qwen + Pocket only with a lightweight Piper + Pocket cloning mode. Preserve the balanced child/teen/adult quotas, check Pocket access before generating, and keep Qwen out of generation and refills in this mode. Existing modern-only selections migrate and regenerate once under the new provider mix.
 - Add an English voice mix of 50% children, 10% teenagers and 40% adults, with separate younger/older child quotas and reusable JIBO and SpeechOcean reference voices.
 - Generate modern speech with Qwen and Pocket voice cloning; retain Piper-only and hybrid modes. Remove MOSS and Omni from active generation, validate final audio with speech checks, and bound voice/pitch/speed variation.

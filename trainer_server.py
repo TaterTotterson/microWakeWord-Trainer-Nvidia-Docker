@@ -29,7 +29,7 @@ from difflib import SequenceMatcher
 from math import isfinite, log10
 from pathlib import Path
 from typing import Dict, Any, List, Callable, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from urllib.error import HTTPError
 from urllib.request import Request as URLRequest, urlopen
 
@@ -79,6 +79,7 @@ from wake_bundle import (
     publish_wake_boundary,
 )
 from training_summary import build_training_summary, training_summary_log_lines
+from pocket_setup import PocketSetup
 from training_overview import OverviewReader
 from training_progress import iter_progress_lines, parse_progress_line
 from voice_mix import normalize_child_voice_mix
@@ -258,6 +259,87 @@ AUTO_TRAIN_DEFAULT_STATE: Dict[str, Any] = {
 
 
 app = FastAPI(title="microWakeWord Personal Samples")
+
+_POCKET_SETUP: PocketSetup | None = None
+_POCKET_SETUP_LOCK = threading.RLock()
+_POCKET_SETUP_OWNER: str | None = None
+_POCKET_SETUP_SHUTDOWN = threading.Event()
+_POCKET_COOKIE = "tater_pocket_setup"
+
+
+def _pocket_setup() -> PocketSetup:
+    global _POCKET_SETUP
+    with _POCKET_SETUP_LOCK:
+        if _POCKET_SETUP is None:
+            _POCKET_SETUP = PocketSetup(ROOT_DIR, DATA_DIR)
+        return _POCKET_SETUP
+
+
+def _pocket_same_origin(request: Request) -> bool:
+    origin = request.headers.get("origin", "")
+    parsed = urlparse(origin)
+    return (parsed.scheme in {"http", "https"} and parsed.netloc == request.url.netloc
+            and not parsed.username and not parsed.password
+            and request.headers.get("sec-fetch-site", "same-origin") != "cross-site")
+
+
+def _pocket_cookie(request: Request) -> str | None:
+    value = request.cookies.get(_POCKET_COOKIE, "")
+    return value if re.fullmatch(r"[a-f0-9]{64}", value) else None
+
+
+def _pocket_browser_state(state: dict, owner: bool) -> dict:
+    if not owner:
+        state = {key: value for key, value in state.items()
+                 if key not in {"verification_url", "user_code", "expires_at", "account"}}
+        if state["busy"]:
+            state = {**state, "stage": "setup_in_progress", "message": "Pocket setup is running in another browser. Finish it there."}
+    return {**state, "local_access": owner or not state["busy"]}
+
+
+@app.get("/api/pocket/status")
+def pocket_setup_status(request: Request, language: str = "en"):
+    try:
+        with _POCKET_SETUP_LOCK:
+            cookie = _pocket_cookie(request)
+            state = _pocket_setup().status(language)
+            response = JSONResponse(_pocket_browser_state(state, bool(cookie and cookie == _POCKET_SETUP_OWNER)))
+            response.headers["Cache-Control"] = "no-store"
+            if not cookie:
+                response.set_cookie(_POCKET_COOKIE, secrets.token_hex(32), max_age=86400,
+                                    httponly=True, samesite="strict", secure=request.url.scheme == "https",
+                                    path="/api/pocket")
+            return response
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.post("/api/pocket/{action}")
+def pocket_setup_action(action: str, request: Request, language: str = "en"):
+    global _POCKET_SETUP_OWNER
+    if not _pocket_same_origin(request) or not (cookie := _pocket_cookie(request)):
+        return JSONResponse({"error": "Open Pocket setup from the trainer page, then try again."}, status_code=403)
+    if _POCKET_SETUP_SHUTDOWN.is_set():
+        return JSONResponse({"error": "The trainer is shutting down."}, status_code=409)
+    try:
+        with _POCKET_SETUP_LOCK:
+            setup = _pocket_setup()
+            if action not in {"connect", "check", "cancel"}:
+                raise ValueError("Unknown Pocket setup action")
+            state = setup.status(language)
+            if (state["busy"] or action == "cancel") and cookie != _POCKET_SETUP_OWNER:
+                return JSONResponse({"error": "Finish or cancel Pocket setup in the browser that started it."}, status_code=409)
+            if action == "cancel":
+                setup.cancel()
+                return setup.status(language)
+            result = setup.start(action, language)
+            _POCKET_SETUP_OWNER = cookie
+            return result
+    except ValueError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+    except RuntimeError as error:
+        return JSONResponse({"error": str(error)}, status_code=409)
+
 
 # Invalidation covers satellite uploads and changes made in other open tabs.
 # Training snapshots are read directly from memory, without scanning datasets.
@@ -4252,11 +4334,15 @@ async def live_ui_events(request: Request):
 
 @app.on_event("startup")
 def start_auto_train_worker_event():
+    _POCKET_SETUP_SHUTDOWN.clear()
     _start_auto_train_worker()
 
 
 @app.on_event("shutdown")
 def stop_auto_train_worker_event():
+    _POCKET_SETUP_SHUTDOWN.set()
+    if _POCKET_SETUP is not None:
+        _POCKET_SETUP.cancel()
     _stop_auto_train_worker()
     _stop_current_training(timeout=20.0)
 

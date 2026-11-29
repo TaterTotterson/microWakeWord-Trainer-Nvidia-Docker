@@ -73,6 +73,7 @@ export const trainer = reactive({
   language: "en",
   englishAccent: "mixed",
   ttsMode: "hybrid",
+  pocketSetupOpen: false,
   trainMicroWakeWord: true,
   trainOpenWakeWord: false,
   trainNanoWakeWordCnn: false,
@@ -661,6 +662,20 @@ export async function startTraining(): Promise<void> {
   ].some(Boolean)) {
     notify("Select at least one wake-word model to train.", "warning");
     return;
+  }
+  if (trainer.ttsMode !== "piper" && currentLanguage.value?.engines?.includes("pocket")) {
+    try {
+      const pocket = await getJson<{ ready: boolean }>(`/api/pocket/status?language=${encodeURIComponent(trainer.language)}`);
+      if (!pocket.ready) {
+        trainer.pocketSetupOpen = true;
+        notify("Complete the Pocket agreement and voice setup before using Pocket in training.", "warning");
+        return;
+      }
+    } catch (error) {
+      reportError(error, "Pocket setup could not be checked.");
+      trainer.pocketSetupOpen = true;
+      return;
+    }
   }
   await Promise.all([refreshSession(), refreshSamples(true)]);
   let allowNoPersonal = false;

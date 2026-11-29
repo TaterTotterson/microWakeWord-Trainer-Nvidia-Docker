@@ -220,6 +220,16 @@ Pocket runs on CPU with two threads by default (`MWW_POCKET_THREADS` overrides t
 
 Pocket cloning requires access to [kyutai/pocket-tts](https://huggingface.co/kyutai/pocket-tts). Accept the model conditions and provide `HF_TOKEN` or an existing Hugging Face login. The trainer preserves an existing login path while keeping model downloads in its own cache. A model without cloning support fails explicitly; it cannot silently replace a child reference with an adult preset.
 
+Pocket setup runs inside the container. On **Start**, choose **Open Pocket agreement** (or **More → Pocket setup**), accept the agreement with your Hugging Face account, then choose **Connect Hugging Face**. Open the displayed sign-in URL on any device and approve its pairing code. The container saves the login and verified model in the mounted `/data` folder, so both survive container replacements. Explicit `HF_TOKEN` or `HF_TOKEN_PATH` settings remain supported. The top card disappears after setup is ready; **More → Pocket setup** remains available from every page.
+
+For command-line pairing inside an existing container:
+
+```bash
+docker exec -it wakeword-trainer /root/mww-scripts/cli/setup_pocket
+```
+
+Add `--check` to reuse a connected account and download/verify the model, or `--language=fr` (also `en`, `de`, `it`, `pt`, `es`) for another Pocket language. The container runs the pairing worker; only the Hugging Face approval page opens in your browser. No browser is installed in the container.
+
 `Qwen + Pocket + Piper` retains all three providers. `Piper + Pocket · lightweight cloning` replaces `Modern only`: Pocket handles child/teen reference cloning, while Piper and Pocket contribute adult voices. It never installs, loads, or falls back to Qwen. Pocket cloning access is checked before generating a new corpus, and matching completed corpora are reused without loading the model. `Piper only` preserves the legacy adult-voice route. Legacy `modern` settings migrate to `piper_pocket`; their old Qwen/Pocket corpus is regenerated once for the changed provider mix. Languages formerly supplied only by OmniVoice/MOSS now require Piper; the picker reflects the available route. The provider-policy change invalidates old modern corpora and derived features while retaining reusable reference datasets and model downloads.
 
 Reference-audio QA uses eight CPU workers on Apple Silicon Macs with at least

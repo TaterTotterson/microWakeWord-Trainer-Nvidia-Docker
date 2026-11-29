@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import PocketSetupCard from "./components/PocketSetupCard.vue";
 import AudioTrimModal from "./components/AudioTrimModal.vue";
 import TrainerWelcome from "./components/TrainerWelcome.vue";
 import WordWorkspace from "./components/WordWorkspace.vue";
@@ -336,13 +337,14 @@ function showCompletedWord(): void {
       <nav class="workspace-nav" aria-label="Trainer areas">
         <button v-for="tab in tabs" :key="tab.id" type="button" :aria-current="trainer.activeView === tab.id || (tab.id === 'firmware' && trainer.activeView === 'word') ? 'page' : undefined" @click="changeView(tab.id)"><UiIcon :name="tab.icon" />{{ tab.label }}<span v-if="tab.id === 'captured' && trainer.captured.captured_count" class="nav-count">{{ trainer.captured.captured_count }}</span></button>
         <button v-if="hasConsole" type="button" :aria-current="trainer.activeView === 'training' ? 'page' : undefined" @click="changeView('training')"><UiIcon name="activity" />Training</button>
-        <details class="workspace-more"><summary>More</summary><div><button v-if="trainer.session.safe_word" type="button" @click="changeView('trainer')">Resume setup · {{ trainer.session.raw_phrase }}</button><button type="button" @click="changeView('samples')">Samples</button><button type="button" @click="changeView('data')">Data & storage</button><button type="button" @click="openLink">{{ autoLinked ? 'Tater connection' : 'Link Tater' }}</button></div></details>
+        <details class="workspace-more"><summary>More</summary><div><button v-if="trainer.session.safe_word" type="button" @click="changeView('trainer')">Resume setup · {{ trainer.session.raw_phrase }}</button><button type="button" @click="changeView('samples')">Samples</button><button type="button" @click="changeView('data')">Data & storage</button><button type="button" @click="trainer.pocketSetupOpen = true">Pocket setup</button><button type="button" @click="openLink">{{ autoLinked ? 'Tater connection' : 'Link Tater' }}</button></div></details>
       </nav>
     </header>
     <div v-if="trainer.training.running && trainer.activeView !== 'training'" class="training-status-strip"><span class="row"><UiIcon name="activity" />Training “{{ currentTrainingWord }}” · {{ trainingProgressStage }}<template v-if="trainingProgressPercent !== null"> · {{ trainingProgressPercent.toFixed(1) }}%</template></span><button type="button" @click="changeView('training')">Open training<UiIcon name="external" /></button></div>
     <main class="main-content workspace-main">
       <div v-if="!trainer.initialized" class="loading-panel" role="status"><span class="spinner" /><strong>Connecting to the trainer…</strong></div>
       <template v-else>
+        <PocketSetupCard v-model:open="trainer.pocketSetupOpen" :show-banner="(trainer.activeView === 'home' || trainer.activeView === 'trainer') && trainer.ttsMode !== 'piper' && ['en', 'fr', 'de', 'it', 'pt', 'es'].includes(trainer.language)" :language="['en', 'fr', 'de', 'it', 'pt', 'es'].includes(trainer.language) ? trainer.language : 'en'" />
         <template v-if="trainer.activeView === 'trainer'">
           <button type="button" class="workspace-back" @click="trainer.activeView = 'home'"><UiIcon name="back" />Back to start</button>
           <header class="workspace-heading"><div><span class="eyebrow">{{ trainer.wizardRetrain ? 'Improve an existing word' : 'New wake word' }}</span><h2>{{ trainer.wizardRetrain ? `Train a new version of “${trainer.phrase}”` : 'Create a wake word' }}</h2><p>Phrase → recordings → models → review.</p></div><span v-if="trainer.session.safe_word" class="pill">{{ trainer.session.raw_phrase }}</span></header>
