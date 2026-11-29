@@ -7,6 +7,12 @@
   <a href="https://taterassistant.com">taterassistant.com</a>
 </p>
 
+<p align="center">
+  <a href="https://taterwakewords.com/">
+    <img alt="Tater Wake Words: browse or request a wake word" src="https://img.shields.io/badge/Tater%20Wake%20Words-Browse%20and%20Request-F28C28?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" />
+  </a>
+</p>
+
 # Wake Word Trainer for NVIDIA
 
 Train custom **MicroWakeWord**, **openWakeWord**, and **NanoWakeWord CNN/GRU**
