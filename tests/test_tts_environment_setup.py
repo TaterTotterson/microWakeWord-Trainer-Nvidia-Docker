@@ -33,6 +33,7 @@ if sys.argv[1:3] == ['-m', 'venv']:
 elif sys.argv[1:3] == ['-m', 'pip']:
     with log.open('a') as stream: stream.write('pip\\n')
 else:
+    if len(sys.argv) > 2 and sys.argv[2] == 'pocket_tts': raise SystemExit(0)
     sys.argv = sys.argv[1:]
     exec(compile(sys.stdin.read(), '<runtime-check>', 'exec'))
 ''')
@@ -92,6 +93,26 @@ cuda = SimpleNamespace(is_available=lambda: False)
             result = subprocess.run(command, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('Reusing qwen3', result.stdout)
+            self.assertEqual((root/'installs.log').read_text(), count)
+
+    def test_v48_pocket_runtime_upgrades_once_for_browser_login(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env, command = self.fixture(root)
+            command[2] = '--engine=pocket'
+            old = root/'data/tts-envs/pocket'
+            (old/'bin').mkdir(parents=True)
+            (old/'bin/python').symlink_to(root/'fake-python')
+            (old/'.stack-version').write_text('modern-tts-v1:pocket-tts-4.0.1:torch-2.9.1:cpu')
+            sentinel = old/'old-runtime'
+            sentinel.touch()
+            result = subprocess.run(command, env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(sentinel.exists())
+            self.assertIn('hub-2.5.0-device-login', (old/'.stack-version').read_text())
+            count = (root/'installs.log').read_text()
+            self.assertEqual(count.count('venv\n'), 1)
+            self.assertEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
             self.assertEqual((root/'installs.log').read_text(), count)
 
     def test_failed_provider_setup_runs_once_per_training_run(self):

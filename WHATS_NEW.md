@@ -1,14 +1,8 @@
-- Show the underlying Qwen import/CUDA error and retain its runtime diagnostic log. Preserve an installed TTS environment when its health check fails, and avoid repeatedly reinstalling a failed provider during age-quota refills.
-- Hide the Pocket setup card after its model is verified; keep agreement, sign-in and download controls available from More → Pocket setup on every page.
-- Add guided Pocket agreement, browser pairing and verified cloning downloads inside Docker. Persist the login and model in /data, add a command-line pairing tool, and keep authorization codes in the browser that started setup.
-- Replace Qwen + Pocket only with a lightweight Piper + Pocket cloning mode. Preserve the balanced child/teen/adult quotas, check Pocket access before generating, and keep Qwen out of generation and refills in this mode. Existing modern-only selections migrate and regenerate once under the new provider mix.
-- Add an English voice mix of 50% children, 10% teenagers and 40% adults, with separate younger/older child quotas and reusable JIBO and SpeechOcean reference voices.
-- Generate modern speech with Qwen and Pocket voice cloning; retain Piper-only and hybrid modes. Remove MOSS and Omni from active generation, validate final audio with speech checks, and bound voice/pitch/speed variation.
-- Keep source speakers together across training, validation and testing, including cloned takes, hard-negative phrases and wake-boundary examples. Limit extra pitch augmentation for the age-balanced corpus.
-- Regenerate obsolete MOSS/Omni and older voice-policy sample caches once, then reuse matching speech, reference datasets, features and calibration on later runs.
-- Mine confusing background speech from training data and run one bounded MicroWakeWord refinement pass. Compare validation recall, ambient false accepts and similar-phrase rejection before retaining a refined model; keep the baseline when it is better.
-- Reset the complete streaming interpreter between unrelated calibration recordings, preserve state within each recording, and prevent a detector that never wakes from winning calibration solely through zero false accepts.
-- Fix saved-version model links and relative artifact references so Tater and satellite downloads resolve the selected model correctly.
-- Show an overall pipeline overview with completed, current and remaining stages. Keep detailed logs in a popup, preserve progress after refresh, and add the compact Tater logo header.
-- Keep NVIDIA Whisper checks on the configured accelerator, with bounded parallel checks and thread limits. Pass Hugging Face access through HF_TOKEN for Pocket model access.
-- Ship all new generation, refinement and progress helpers in both standard CUDA and Blackwell images. Exclude local data, environments and build caches from the Docker build context.
+- Add guided Pocket agreement, Hugging Face browser pairing, model download and voice-cloning verification inside Docker. Save the login and model in the persistent data folder so they survive container replacement; continue honoring explicit HF_TOKEN and HF_TOKEN_PATH settings.
+- Add cli/setup_pocket for command-line pairing inside the container. Display the approval URL and pairing code, and support checking an existing login without reconnecting.
+- Hide the Pocket setup card once its model is ready; keep setup available under More → Pocket setup from every page. Check Pocket readiness before starting training that uses it, and keep authorization codes in the browser that initiated setup.
+- Replace Qwen + Pocket only with lightweight Piper + Pocket cloning. Retain Piper-only and all-three modes, preserve the balanced English child/teen/adult quotas, and keep Qwen out of the lightweight mode and its refills.
+- Migrate old modern-only selections to Piper + Pocket and rebuild their generated corpus once for the changed provider mix. Reuse matching completed corpora, reference datasets and downloaded models on later runs.
+- Show the underlying TTS import/CUDA error and save a runtime diagnostic log. Preserve installed environments after a failed health check and avoid repeating a failed provider setup during the same training run.
+- Upgrade older Pocket environments once to the pinned browser sign-in library while keeping their model cache. Include the setup worker, process supervisor and updated UI in both standard and Blackwell images.
+- Link directly to Tater Wake Words for browsing and requesting models.

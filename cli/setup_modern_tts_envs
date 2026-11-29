@@ -38,7 +38,7 @@ case "${ENGINE}" in
         TORCH_VERSION="2.9.1"
         PACKAGE_SPEC="pocket-tts==4.0.1"
         IMPORT_NAME="pocket_tts"
-        STACK_ID="${STACK_VERSION}:pocket-tts-4.0.1:torch-${TORCH_VERSION}:cpu"
+        STACK_ID="${STACK_VERSION}:pocket-tts-4.0.1:torch-${TORCH_VERSION}:cpu:hub-2.5.0-device-login"
         GPU=false
         ;;
     qwen3)

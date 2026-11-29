@@ -20,9 +20,9 @@ models with an NVIDIA GPU in Docker, with a per-word **wake-boundary model**
 for compatible satellites. Use the guided UI to add recordings, train, compare
 versions, and copy the JSON links for your devices.
 
-## Release 48
+## Release 48.1
 
-Age-balanced English child/teen/adult voices, Qwen and Pocket cloning, bounded false-wake refinement, corrected calibration state, and a cleaner pipeline overview. See [what changed](WHATS_NEW.md) for all updates and fixes.
+Guided Pocket pairing inside Docker, lightweight Piper + Pocket cloning, automatic setup-card cleanup, and clearer TTS/CUDA failures without repeated reinstalls. See [what changed](WHATS_NEW.md) for all updates and fixes.
 
 Choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
 
@@ -77,7 +77,7 @@ That image uses the unofficial
 [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
 licensed **CC BY-NC 4.0**.
 
-To pin a release, use `:v48` or `:v48-blackwell` instead of a rolling tag.
+To pin a release, use `:v48.1` or `:v48.1-blackwell` instead of a rolling tag.
 To update, pull the chosen tag and recreate the container with the same data
 mount. The first training run downloads models and datasets and needs extra
 time and disk space; later runs reuse the cached files.
