@@ -9,9 +9,10 @@ import hashlib
 import json
 import os
 import struct
-import urllib.request
 from pathlib import Path
 from typing import Callable, Iterable
+
+from dataset_download import ensure_download
 
 
 FEATURE_BANK_FILENAME = "openwakeword_features_ACAV100M_2000_hrs_16bit.npy"
@@ -156,32 +157,17 @@ def ensure_shared_negative_feature_bank(
 
         if destination.exists() or destination.is_symlink():
             destination.unlink()
-        partial = shared_dir / f".{FEATURE_BANK_FILENAME}.part"
-        partial.unlink(missing_ok=True)
+        # Remove partial files left by older releases, then use the same
+        # retry/verification policy as the other training datasets.
+        (shared_dir / f".{FEATURE_BANK_FILENAME}.part").unlink(missing_ok=True)
         log("→ Downloading the shared OWW/NWW negative feature bank (about 17 GB)")
-        try:
-            with urllib.request.urlopen(url) as response, partial.open("wb") as handle:
-                total = int(response.headers.get("content-length") or expected_size)
-                downloaded = 0
-                next_report = 10
-                while True:
-                    block = response.read(8 * 1024 * 1024)
-                    if not block:
-                        break
-                    handle.write(block)
-                    downloaded += len(block)
-                    if total:
-                        percent = int(downloaded * 100 / total)
-                        if percent >= next_report:
-                            log(f"  shared feature bank: {percent}%")
-                            next_report += 10
-            if not _valid_header(partial, expected_size=expected_size, expected_dtype=expected_dtype, expected_shape=expected_shape):
-                raise RuntimeError("downloaded feature bank has the wrong size, dtype, or shape")
-            if sha256_file(partial) != expected_sha256:
-                raise RuntimeError("downloaded feature bank checksum did not match")
-            os.replace(partial, destination)
-            _write_marker(destination, marker, expected_sha256=expected_sha256)
-            return destination
-        except Exception:
-            partial.unlink(missing_ok=True)
-            raise
+        ensure_download(
+            url, destination, label="shared OWW/NWW negative feature bank", kind="file",
+            expected_size=expected_size, sha256=expected_sha256, log=log,
+            validator=lambda path: _valid_header(
+                path, expected_size=expected_size, expected_dtype=expected_dtype,
+                expected_shape=expected_shape,
+            ),
+        )
+        _write_marker(destination, marker, expected_sha256=expected_sha256)
+        return destination

@@ -136,7 +136,7 @@ get_filecounts() {
     if [ -f "${af}" ] ; then
         mapfile -t fc < <(cat "${af}")
         for ds in "${fc[@]}" ; do
-            [[ "${ds}" =~ ^([^:]+):([0-9-]+)$ ]] && fca[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]} || :
+            [[ "${ds}" =~ ^([^:]+):[[:space:]]*([0-9-]+)[[:space:]]*$ ]] && fca[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]} || :
         done
     fi
 }
@@ -157,4 +157,12 @@ write_filecounts() {
     for ds in "${!fca[@]}" ; do
         echo "${ds}:${fca[${ds}]}" >> "${af}"
     done
+}
+
+# Download to a temporary filename, verify the full archive/payload, and retry
+# failures automatically. Also repairs partial files left by older trainers.
+download_dataset() {
+    local output="$1" kind="$2"
+    shift 2
+    python3 "${PROGDIR}/../dataset_download.py" --output "${output}" --kind "${kind}" "$@"
 }

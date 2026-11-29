@@ -48,16 +48,18 @@ for ds in "${NEGATIVE_DATASETS[@]}" ; do
         continue
     fi
 
-    if [ ! -f "${AUDIO_ZIP}" ] ; then
-        echo "   Downloading ${AUDIO_ZIPFILE}"
-        curl -sfL "${NEGATIVE_DATASET_URL}/${ds}.zip" -o "${AUDIO_ZIP}"
-    fi
+    download_dataset "${AUDIO_ZIP}" zip "${NEGATIVE_DATASET_URL}/${ds}.zip"
 
     rm -rf "${AUDIO_DIR}" || :
     echo "   Unzipping ${AUDIO_ZIPFILE}"
-    unzip -q -d "./negative_datasets" "${AUDIO_ZIP}"
+    python3 -m zipfile -e "${AUDIO_ZIP}" "./negative_datasets"
     actual_filecount=$(find "${AUDIO_DIR}" -name '*.ninja' 2>/dev/null | wc -l) || :
+    if [ "${actual_filecount}" -eq 0 ]; then
+        echo "No usable negative features were extracted from ${AUDIO_ZIPFILE}; retry training to recover automatically." >&2
+        exit 1
+    fi
     filecounts[${AUDIO_ZIPFILE}]="${actual_filecount}"
+    write_filecounts filecounts "${AUDIO_FILECOUNT}"
     write_filecount=true
 
     if "${CLEANUP_ARCHIVES}" && [ -f "${AUDIO_ZIP}" ] ; then

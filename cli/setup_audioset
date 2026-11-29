@@ -60,7 +60,10 @@ find_rev() {
     for rev in "${REV_CANDIDATES[@]}" ; do
         for pattern in "${TAR_PATTERNS[@]}" ; do
             url="https://huggingface.co/datasets/agkphysics/AudioSet/resolve/${rev}/${pattern}0.tar"
-            curl -I -L --fail -s "${url}" > /dev/null && echo "${rev},${pattern}"
+            if curl -I -L --fail -s --connect-timeout 15 --max-time 30 --retry 2 "${url}" > /dev/null; then
+                echo "${rev},${pattern}"
+                return 0
+            fi
         done
     done
     echo ""
@@ -82,7 +85,9 @@ import librosa
 def write_wav(dst: Path, data: np.ndarray, sr: int):
     dst.parent.mkdir(parents=True, exist_ok=True)
     x = np.clip(data, -1.0, 1.0)
-    scipy.io.wavfile.write(dst, sr, (x * 32767).astype(np.int16))
+    partial = dst.with_name(dst.name + ".partial")
+    scipy.io.wavfile.write(partial, sr, (x * 32767).astype(np.int16))
+    partial.replace(dst)
 
 audioset_dir = Path(sys.argv[1])
 audioset_out = Path(sys.argv[2])
@@ -134,7 +139,7 @@ converter_from_dataset_api() {
     # shellcheck source=/dev/null
     source "${DATA_DIR}/.venv/bin/activate"
 
-    python - "${AUDIO16K_DIR}" <<-'EOF'
+    python - "${AUDIO16K_DIR}" "${PROGDIR}/.." <<-'EOF'
 import sys
 from pathlib import Path
 
@@ -146,54 +151,62 @@ from datasets import load_dataset
 def write_wav(dst: Path, data: np.ndarray, sr: int):
     dst.parent.mkdir(parents=True, exist_ok=True)
     x = np.clip(data, -1.0, 1.0)
-    scipy.io.wavfile.write(dst, sr, (x * 32767).astype(np.int16))
+    partial = dst.with_name(dst.name + ".partial")
+    scipy.io.wavfile.write(partial, sr, (x * 32767).astype(np.int16))
+    partial.replace(dst)
 
 audioset_out = Path(sys.argv[1])
 
-print("   AudioSet FLAC tarballs are unavailable; using Hugging Face datasets API instead.")
-dataset = load_dataset(
-    "agkphysics/AudioSet",
-    "balanced",
-    split="train",
-    streaming=True,
-)
+sys.path.insert(0, sys.argv[2])
+from dataset_download import retry_dataset
 
-audioset_bad = []
-ok = 0
-skipped = 0
-heartbeat_every = 250
+def prepare_stream():
+    print("   AudioSet FLAC tarballs are unavailable; using Hugging Face datasets API instead.")
+    dataset = load_dataset(
+        "agkphysics/AudioSet",
+        "balanced",
+        split="train",
+        streaming=True,
+    )
 
-for idx, sample in enumerate(dataset, start=1):
-    try:
-        video_id = str(sample.get("video_id") or f"audioset_{idx:06d}")
-        outfile = audioset_out / f"{video_id}.wav"
-        if outfile.exists():
-            skipped += 1
-            continue
+    audioset_bad = []
+    ok = 0
+    skipped = 0
+    heartbeat_every = 250
 
-        audio = sample.get("audio") or {}
-        y = np.asarray(audio.get("array"))
-        sr = int(audio.get("sampling_rate") or 0)
-        if y.size == 0 or sr <= 0:
-            raise ValueError("missing decoded audio")
-        if y.ndim > 1:
-            y = np.mean(y, axis=-1)
-        if sr != 16000:
-            y = librosa.resample(y.astype(np.float32), orig_sr=sr, target_sr=16000)
-        if y.size == 0:
-            raise ValueError("empty audio")
-        write_wav(outfile, y, 16000)
-        ok += 1
-    except Exception as exc:
-        audioset_bad.append(f"{sample.get('video_id', idx)}:{exc}")
+    for idx, sample in enumerate(dataset, start=1):
+        try:
+            video_id = str(sample.get("video_id") or f"audioset_{idx:06d}")
+            outfile = audioset_out / f"{video_id}.wav"
+            if outfile.exists():
+                skipped += 1
+                continue
 
-    if idx == 1 or (idx % heartbeat_every) == 0:
-        print(f"   AudioSet API progress: {idx} clips processed (ok={ok}, skipped={skipped}, failed={len(audioset_bad)})")
+            audio = sample.get("audio") or {}
+            y = np.asarray(audio.get("array"))
+            sr = int(audio.get("sampling_rate") or 0)
+            if y.size == 0 or sr <= 0:
+                raise ValueError("missing decoded audio")
+            if y.ndim > 1:
+                y = np.mean(y, axis=-1)
+            if sr != 16000:
+                y = librosa.resample(y.astype(np.float32), orig_sr=sr, target_sr=16000)
+            if y.size == 0:
+                raise ValueError("empty audio")
+            write_wav(outfile, y, 16000)
+            ok += 1
+        except Exception as exc:
+            audioset_bad.append(f"{sample.get('video_id', idx)}:{exc}")
 
-if audioset_bad:
-    (audioset_out / "audioset_corrupted_files.log").write_text("\n".join(audioset_bad))
+        if idx == 1 or (idx % heartbeat_every) == 0:
+            print(f"   AudioSet API progress: {idx} clips processed (ok={ok}, skipped={skipped}, failed={len(audioset_bad)})")
 
-print(f"   AudioSet complete via datasets API ({ok} ok, {skipped} skipped, {len(audioset_bad)} failed)")
+    if audioset_bad:
+        (audioset_out / "audioset_corrupted_files.log").write_text("\n".join(audioset_bad))
+
+    print(f"   AudioSet complete via datasets API ({ok} ok, {skipped} skipped, {len(audioset_bad)} failed)")
+
+retry_dataset(prepare_stream, label="AudioSet")
 EOF
 }
 
@@ -202,9 +215,10 @@ actual_filecount=$(find "${AUDIO16K_DIR}" -name "*.wav" 2>/dev/null | wc -l) || 
 write_filecount=false
 
 # Option B behavior: if we already have output WAVs, don't re-download/re-extract/re-convert
-if [ "${actual_filecount}" -ne 0 ] ; then
+if [ "${actual_filecount}" -ne 0 ] && [ ! -e "${AUDIO16K_DIR}/.preparing" ] ; then
     echo "   Existing ${AUDIO16K_DIR} present (${actual_filecount} wav); skipping extract/convert"
 else
+    touch "${AUDIO16K_DIR}/.preparing"
     dl=$(find_rev)
     if [ -z "$dl" ] ; then
         rm -rf "${AUDIO16K_DIR}/audioset_corrupted_files.log" || :
@@ -216,11 +230,8 @@ else
         echo "   Checking 10 tarballs"
         for i in {0..9} ; do
             fname="downloads/bal_train0${i}.tar"
-            if [ ! -f "${fname}" ] ; then
-                echo "   Downloading bal_train0${i}.tar"
-                url="${AUDIO_URL}/${rev}/${pattern}${i}.tar"
-                curl -L -s --fail "${url}" -o "${fname}" || { echo "Could not fetch ${fname} at rev ${rev}; continuing." ; continue ; }
-            fi
+            url="${AUDIO_URL}/${rev}/${pattern}${i}.tar"
+            download_dataset "${fname}" tar "${url}"
 
             tarball_filecount=$(tar -tvf "${fname}" | wc -l )
             filecounts["bal_train0${i}.tar"]=${tarball_filecount}
@@ -246,6 +257,13 @@ else
         fi
     fi
 fi
+
+actual_filecount=$(find "${AUDIO16K_DIR}" -name '*.wav' | wc -l)
+if [ "${actual_filecount}" -eq 0 ]; then
+    echo "No usable AudioSet audio was prepared; retry training to recover automatically." >&2
+    exit 1
+fi
+rm -f "${AUDIO16K_DIR}/.preparing"
 
 if ${write_filecount} ; then
     write_filecounts filecounts "${AUDIO_FILECOUNT}"

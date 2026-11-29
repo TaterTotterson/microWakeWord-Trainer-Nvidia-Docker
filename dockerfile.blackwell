@@ -51,6 +51,7 @@ COPY --chown=root:root --chmod=0644 \
     mww_hard_negatives.py \
     nanowakeword_stage.py \
     shared_feature_bank.py \
+    dataset_download.py \
     training_summary.py \
     training_overview.py \
     training_progress.py \

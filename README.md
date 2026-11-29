@@ -20,9 +20,9 @@ models with an NVIDIA GPU in Docker, with a per-word **wake-boundary model**
 for compatible satellites. Use the guided UI to add recordings, train, compare
 versions, and copy the JSON links for your devices.
 
-## Release 48.1
+## Release 48.2
 
-Guided Pocket pairing inside Docker, lightweight Piper + Pocket cloning, automatic setup-card cleanup, and clearer TTS/CUDA failures without repeated reinstalls. See [what changed](WHATS_NEW.md) for all updates and fixes.
+Automatic recovery from interrupted dataset downloads and damaged archives, plus Whisper audio-decoder compatibility checks and repair. See [what changed](WHATS_NEW.md) for all updates and fixes.
 
 Choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
 
@@ -77,10 +77,15 @@ That image uses the unofficial
 [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
 licensed **CC BY-NC 4.0**.
 
-To pin a release, use `:v48.1` or `:v48.1-blackwell` instead of a rolling tag.
+To pin a release, use `:v48.2` or `:v48.2-blackwell` instead of a rolling tag.
 To update, pull the chosen tag and recreate the container with the same data
 mount. The first training run downloads models and datasets and needs extra
 time and disk space; later runs reuse the cached files.
+
+Dataset downloads retry automatically and replace incomplete or damaged cached
+files. Completed data is kept if preparation is interrupted. If all retries
+fail, check the connection and start training again; no manual file deletion
+is needed.
 
 If you use Docker bridge networking, publish port `8789` and set
 **Trainer public URL** to the published host address. If you change `REC_PORT`,

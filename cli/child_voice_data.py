@@ -24,8 +24,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import time
-import urllib.request
 import wave
 import zipfile
 
@@ -33,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from voice_mix import age_group, speaker_split
+from dataset_download import ensure_download
 
 DATA_VERSION = "jibo-speechocean-references-v2"
 SPEECHOCEAN_REVISION = "613968e3b0b789fc33936fb5eba1973176ba7d11"
@@ -87,38 +86,10 @@ def digest_file(path: Path) -> str:
 
 def download(name: str, destination: Path, log=print) -> Path:
     spec = DOWNLOADS[name]
-    if destination.is_file() and digest_file(destination) == spec["sha256"]:
-        destination.with_name(destination.name + ".partial").unlink(missing_ok=True)
-        return destination
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    partial = destination.with_name(destination.name + ".partial")
-    errors = []
-    for url in spec["urls"]:
-        for attempt in range(3):
-            try:
-                log(f"→ Downloading child voice dataset: {name} (first preparation only)")
-                request = urllib.request.Request(url, headers={"User-Agent": "TaterWakeWordTrainer/child-voices-v1"})
-                # Restart rather than append: a mirror may not honor Range.
-                with urllib.request.urlopen(request, timeout=60) as response, partial.open("wb") as target:
-                    last_report = time.monotonic()
-                    count = 0
-                    while chunk := response.read(1024 * 1024):
-                        target.write(chunk)
-                        count += len(chunk)
-                        if time.monotonic() - last_report >= 20:
-                            log(f"   {name}: {count // (1024 * 1024)} MiB downloaded")
-                            last_report = time.monotonic()
-                if spec.get("size") and partial.stat().st_size != spec["size"]:
-                    raise ValueError(f"incomplete download of {name}")
-                if digest_file(partial) != spec["sha256"]:
-                    raise ValueError(f"SHA-256 mismatch for {name}")
-                partial.replace(destination)
-                return destination
-            except (OSError, ValueError) as error:
-                errors.append(str(error))
-                if attempt < 2:
-                    time.sleep(1 + attempt)
-    raise RuntimeError(f"Could not download {name}: {'; '.join(errors)}")
+    return ensure_download(
+        spec["urls"], destination, label=f"child voice dataset {name}",
+        kind="file", expected_size=spec.get("size"), sha256=spec["sha256"], log=log,
+    )
 
 
 class JoinedFiles(io.RawIOBase):
