@@ -82,7 +82,7 @@ class FakeBalancedGenerator(Generator):
 
 class ChildVoiceMixTests(unittest.TestCase):
     def arguments(self, root, samples=40):
-        return SimpleNamespace(phrase="hey tater", language="en", english_accent="mixed", tts_mode="modern", child_voice_mix="balanced", samples=samples, batch_size=2, voice_count=128, data_dir=root, output_dir=root / "smoke", ffmpeg=shutil.which("ffmpeg") or "ffmpeg", piper_models=[])
+        return SimpleNamespace(phrase="hey tater", language="en", english_accent="mixed", tts_mode="hybrid", child_voice_mix="balanced", samples=samples, batch_size=2, voice_count=128, data_dir=root, output_dir=root / "smoke", ffmpeg=shutil.which("ffmpeg") or "ffmpeg", piper_models=[])
 
     def test_age_quotas_round_to_exact_total(self):
         self.assertEqual(weighted_counts(50000, AGE_WEIGHTS), {"young_child": 12500, "older_child": 12500, "teen": 5000, "adult": 20000})

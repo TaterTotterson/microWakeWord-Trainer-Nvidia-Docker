@@ -158,3 +158,18 @@ test("an already-running server accepts fresh observer snapshots and ignores sta
   await store.refreshTrainingOverview();
   assert.equal(store.trainer.trainingOverview, null);
 });
+
+
+test("lightweight mode routes Piper and Pocket and migrates modern-only selections", async t => {
+  const { backend, store } = await setup(t);
+  store.trainer.languages = [{ code: "en", label: "English", quality: "recommended", engines: ["qwen3", "pocket", "piper"] }];
+  store.trainer.ttsMode = "piper_pocket";
+  store.ensureSupportedTtsMode();
+  assert.equal(store.ttsRoute.value, "Pocket TTS + Piper · Lightweight cloning");
+  assert.equal(store.ttsRoute.value.includes("Qwen"), false);
+  backend.session.tts_mode = "modern";
+  await store.refreshSession();
+  assert.equal(store.trainer.ttsMode, "piper_pocket");
+  store.trainer.ttsMode = "hybrid";
+  assert.match(store.ttsRoute.value, /Qwen3/);
+});

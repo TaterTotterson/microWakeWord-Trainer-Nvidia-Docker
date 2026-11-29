@@ -21,10 +21,10 @@ class PocketTtsTests(unittest.TestCase):
     def test_active_routes_never_select_retired_engines(self):
         self.assertEqual(MODERN_ENGINES, ("qwen3", "pocket"))
         for language in ("en", "fr", "de", "it", "pt", "es", "ja", "zu"):
-            for mode in ("modern", "hybrid", "piper"):
+            for mode in ("piper_pocket", "hybrid", "piper"):
                 engines = engines_for_language(language, mode, piper_available=True)
                 self.assertFalse(set(engines) & {"omnivoice", "moss"})
-        self.assertEqual(engines_for_language("ja", "modern"), ["qwen3"])
+        self.assertEqual(engines_for_language("ja", "hybrid"), ["qwen3"])
 
     def test_login_path_survives_cache_relocation_without_reading_token(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -54,7 +54,7 @@ class PocketTtsTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / ".generation_manifest.json"
-            requested = dict(phrase="hey tater", language="en", english_accent="mixed", tts_mode="modern", samples=4, batch_size=4, voice_count=128, child_voice_mix="off")
+            requested = dict(phrase="hey tater", language="en", english_accent="mixed", tts_mode="hybrid", samples=4, batch_size=4, voice_count=128, child_voice_mix="off")
             signature = dict(requested)
             path.write_text(json.dumps({"signature": signature}))
             self.assertFalse(manifest_matches_requested_corpus(path, **requested))
@@ -99,7 +99,7 @@ class PocketTtsTests(unittest.TestCase):
     def test_clone_command_uses_isolated_runtime_and_persistent_states(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            args = argparse.Namespace(phrase="hey tater", language="en", tts_mode="modern", samples=4, batch_size=4, voice_count=128, data_dir=root, output_dir=root / "samples", ffmpeg="ffmpeg", piper_models=[])
+            args = argparse.Namespace(phrase="hey tater", language="en", tts_mode="hybrid", samples=4, batch_size=4, voice_count=128, data_dir=root, output_dir=root / "samples", ffmpeg="ffmpeg", piper_models=[])
             instance = generator.Generator(args)
             command = instance.pocket_command(root / "tts-envs/pocket/bin/python", root / "input.jsonl", root / "raw")
             self.assertEqual(command[0], str(root / "tts-envs/pocket/bin/python"))

@@ -10,10 +10,12 @@ from __future__ import annotations
 from typing import Iterable
 
 
+# Legacy inputs migrate to the lightweight replacement.
 TTS_MODE_MODERN = "modern"
+TTS_MODE_PIPER_POCKET = "piper_pocket"
 TTS_MODE_HYBRID = "hybrid"
 TTS_MODE_PIPER = "piper"
-TTS_MODES = (TTS_MODE_MODERN, TTS_MODE_HYBRID, TTS_MODE_PIPER)
+TTS_MODES = (TTS_MODE_PIPER_POCKET, TTS_MODE_HYBRID, TTS_MODE_PIPER)
 # Use Piper as an additional source whenever a compatible local model is
 # available; routing automatically falls back to the modern providers when it
 # is not.
@@ -199,6 +201,8 @@ def parse_omnivoice_catalog(markdown: str) -> dict[str, dict[str, object]]:
 
 def normalize_tts_mode(value: object) -> str:
     token = str(value or DEFAULT_TTS_MODE).strip().lower().replace("-", "_")
+    if token in {TTS_MODE_MODERN, "piper+pocket"}:
+        return TTS_MODE_PIPER_POCKET
     return token if token in TTS_MODES else DEFAULT_TTS_MODE
 
 
@@ -265,6 +269,11 @@ def engines_for_language(
         return [ENGINE_PIPER] if piper_available else []
 
     engines = modern_engines_for_language(language)
+    if selected_mode == TTS_MODE_PIPER_POCKET:
+        # Pocket is required: never silently add Qwen for unsupported languages.
+        if ENGINE_POCKET not in engines:
+            return []
+        return ([ENGINE_PIPER] if piper_available else []) + [ENGINE_POCKET]
     if selected_mode == TTS_MODE_HYBRID and piper_available:
         engines.append(ENGINE_PIPER)
     return engines

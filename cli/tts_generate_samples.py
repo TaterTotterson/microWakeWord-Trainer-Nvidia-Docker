@@ -346,6 +346,7 @@ class Generator(BalancedVoiceGeneration):
 
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        args.tts_mode = normalize_tts_mode(args.tts_mode)
         self.english_accent = normalize_english_accent(
             getattr(args, "english_accent", DEFAULT_ENGLISH_ACCENT),
             args.language,
@@ -441,10 +442,13 @@ class Generator(BalancedVoiceGeneration):
             "corpus_strategy": "direct_unique_candidates_with_provider_safety_gates",
             "duration_seconds": [self.minimum_duration, self.maximum_duration],
         }
+        if self.args.tts_mode == "piper_pocket":
+            signature["models"].pop("qwen_design")
+            signature["models"].pop("qwen_clone")
         signature["child_voice_mix"] = self.child_voice_mix if self.balanced_enabled else "off"
         if self.balanced_enabled:
             signature["voice_mix_policy"] = self.balanced_policy()
-            signature["corpus_strategy"] = "age_balanced_reference_cloning_and_voice_design"
+            signature["corpus_strategy"] = "age_balanced_reference_cloning_and_voice_design" if ENGINE_QWEN3 in engines else "age_balanced_reference_cloning"
         return signature
 
     def pocket_command(self, python: Path, input_path: Path, destination: Path) -> list[str]:
@@ -454,6 +458,18 @@ class Generator(BalancedVoiceGeneration):
             "--language", self.args.language,
             "--voice-cache-dir", str(self.data_dir / "voice-bank" / "pocket" / self.args.language),
         ]
+
+    def preflight_pocket_cloning(self) -> None:
+        if self.args.tts_mode != "piper_pocket":
+            return
+        if ENGINE_POCKET not in self.engines():
+            raise RuntimeError(f"Piper + Pocket cloning is unavailable for language={self.args.language}; choose another TTS mode.")
+        self.log_balanced("→ Checking Pocket voice-cloning access before generation")
+        python = self.ensure_environment(ENGINE_POCKET)
+        self.run_balanced_command([
+            str(python), str(self.source_root / "cli/tts_pocket_worker.py"),
+            "--check-cloning", "--language", self.args.language,
+        ])
 
     def cache_hit(self) -> bool:
         manifest_path = self.output_dir / ".generation_manifest.json"
@@ -1500,6 +1516,7 @@ class Generator(BalancedVoiceGeneration):
             log("✅ Reusing the matching direct-generated TTS corpus.")
             return
 
+        self.preflight_pocket_cloning()
         engines = self.engines()
         if not engines:
             raise RuntimeError(

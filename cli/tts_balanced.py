@@ -33,7 +33,7 @@ class BalancedVoiceGeneration:
             "reference_data_version": DATA_VERSION,
             "reference_identity": manifest["identity"] if manifest else "not-prepared",
             "age_weights": AGE_WEIGHTS,
-            "designed_child_share": DESIGNED_CHILD_SHARE,
+            "designed_child_share": DESIGNED_CHILD_SHARE if ENGINE_QWEN3 in self.engines() else 0.0,
             "take_speeds": list(TAKE_SPEEDS),
             "take_pitch_semitones": list(TAKE_PITCHES),
             "split_strategy": "source_speaker_disjoint_v1",
@@ -82,7 +82,11 @@ class BalancedVoiceGeneration:
                 # voices when available. A carrier retains its original speaker
                 # identity and split, including after cloning by another engine.
                 carriers = self.balanced_carriers[group]
-                use_carrier = bool(carriers) and (group == "adult" or absolute_index % 5 == 4)
+                # Without Qwen, all initial adult carriers are unlabelled Piper
+                # voices. Reserve most Pocket takes for corpus speakers so adult
+                # validation/test still has independent speaker identities.
+                all_adult_carriers = group == "adult" and ENGINE_QWEN3 in self.engines()
+                use_carrier = bool(carriers) and (all_adult_carriers or absolute_index % 5 == 4)
                 if use_carrier:
                     carrier = carriers[(absolute_index // 5) % len(carriers)]
                     source = self.sample_metadata[carrier.name]
@@ -186,6 +190,7 @@ class BalancedVoiceGeneration:
         if self.cache_hit():
             self.log_balanced("✅ Reusing the matching age-balanced TTS corpus")
             return
+        self.preflight_pocket_cloning()
         shutil.rmtree(self.build_dir, ignore_errors=True)
         self.raw_dir.mkdir(parents=True, exist_ok=True)
         self.final_dir.mkdir(parents=True, exist_ok=True)
@@ -254,7 +259,7 @@ class BalancedVoiceGeneration:
             },
             "reference_pool": {key: pool[key] for key in ("version", "identity", "sources", "speaker_counts", "age_group_speakers")},
             "generation_strategy": {
-                "age_balanced_reference_cloning": True, "designed_child_share_target": DESIGNED_CHILD_SHARE,
+                "age_balanced_reference_cloning": True, "designed_child_share_target": DESIGNED_CHILD_SHARE if ENGINE_QWEN3 in self.engines() else 0.0,
                 "speaker_disjoint_splits": True, "piper_unlabelled_voices_training_only": True,
                 "source_speakers_used": len({row["speaker_id"] for row in rows if row.get("dataset") in {"jibo", "speechocean"}}),
                 "age_basis": "reference metadata or requested synthetic age; generated age is not independently verified",

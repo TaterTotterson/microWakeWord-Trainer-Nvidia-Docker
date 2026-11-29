@@ -34,16 +34,19 @@ def voice_key(reference: Path, language: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-jsonl", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--voice-cache-dir", type=Path, required=True)
+    parser.add_argument("--input-jsonl", type=Path)
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--voice-cache-dir", type=Path)
     parser.add_argument("--language", choices=tuple(POCKET_LANGUAGES), default="en")
     parser.add_argument("--threads", type=int, default=int(os.environ.get("MWW_POCKET_THREADS", "2")))
+    parser.add_argument("--check-cloning", action="store_true", help="Verify cloning access without generating audio")
     args = parser.parse_args()
     if args.threads < 1:
         raise SystemExit("--threads must be positive")
-    entries = read_jsonl(args.input_jsonl)
-    if not entries:
+    if not args.check_cloning and not all((args.input_jsonl, args.output_dir, args.voice_cache_dir)):
+        parser.error("generation requires --input-jsonl, --output-dir and --voice-cache-dir")
+    entries = [] if args.check_cloning else read_jsonl(args.input_jsonl)
+    if not entries and not args.check_cloning:
         return 0
 
     import soundfile as sf
@@ -60,6 +63,9 @@ def main() -> int:
             "https://huggingface.co/kyutai/pocket-tts and configure HF_TOKEN or "
             "a Hugging Face login for the trainer; reference cloning is required."
         )
+    if args.check_cloning:
+        print("✅ Pocket reference voice cloning is ready (CPU)", flush=True)
+        return 0
     model.eval()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     args.voice_cache_dir.mkdir(parents=True, exist_ok=True)

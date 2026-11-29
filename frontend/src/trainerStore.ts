@@ -137,9 +137,9 @@ export const ttsRoute = computed(() => {
     ? engines.filter((engine) => engine === "piper")
     : trainer.ttsMode === "hybrid"
       ? engines
-      : engines.filter((engine) => engine !== "piper");
+      : engines.filter((engine) => engine === "piper" || engine === "pocket");
   const labels: Record<string, string> = { qwen3: "Qwen3", pocket: "Pocket TTS", piper: "Piper" };
-  const quality = trainer.ttsMode === "piper" ? "Legacy" : titleCase(currentLanguage.value?.quality || "experimental");
+  const quality = trainer.ttsMode === "piper" ? "Legacy" : trainer.ttsMode === "piper_pocket" ? "Lightweight cloning" : titleCase(currentLanguage.value?.quality || "experimental");
   return `${selected.map((engine) => labels[engine] || engine).join(" + ") || "Unavailable"} · ${quality}`;
 });
 export const hasConsole = computed(() => Boolean(
@@ -203,7 +203,7 @@ function applySession(payload: SessionPayload, populate = true, includeTraining 
   if (payload.raw_phrase && (populate || trainer.phrase === (previous.raw_phrase || ""))) trainer.phrase = payload.raw_phrase;
   if (payload.language && (populate || trainer.language === (previous.language || "en"))) trainer.language = payload.language;
   if (payload.english_accent && (populate || trainer.englishAccent === (previous.english_accent || "mixed"))) trainer.englishAccent = payload.english_accent;
-  if (payload.tts_mode && (populate || trainer.ttsMode === (previous.tts_mode || "hybrid"))) trainer.ttsMode = payload.tts_mode;
+  if (payload.tts_mode && (populate || trainer.ttsMode === (previous.tts_mode || "hybrid"))) trainer.ttsMode = payload.tts_mode === "modern" ? "piper_pocket" : payload.tts_mode;
   if (populate && includeTraining && payload.training) applyTraining(payload.training);
 }
 
@@ -266,9 +266,10 @@ export function ensureSupportedTtsMode(): void {
   const engines = currentLanguage.value?.engines || [];
   const modern = engines.some((engine) => engine !== "piper");
   const piper = engines.includes("piper");
-  if (trainer.ttsMode === "modern" && !modern) trainer.ttsMode = "piper";
-  if (trainer.ttsMode === "hybrid" && !(modern && piper)) trainer.ttsMode = modern ? "modern" : "piper";
-  if (trainer.ttsMode === "piper" && !piper) trainer.ttsMode = "modern";
+  if (trainer.ttsMode === "modern") trainer.ttsMode = "piper_pocket";
+  if (trainer.ttsMode === "piper_pocket" && !engines.includes("pocket")) trainer.ttsMode = piper ? "piper" : "hybrid";
+  if (trainer.ttsMode === "hybrid" && !modern && piper) trainer.ttsMode = "piper";
+  if (trainer.ttsMode === "piper" && !piper) trainer.ttsMode = "hybrid";
   if (trainer.language !== "en" || trainer.ttsMode === "piper") trainer.englishAccent = "mixed";
 }
 
@@ -580,7 +581,7 @@ export async function useSavedWord(word: WakeWordLibraryItem): Promise<void> {
   trainer.phrase = word.phrase;
   if (word.language) trainer.language = word.language;
   if (word.english_accent) trainer.englishAccent = word.english_accent;
-  if (word.tts_mode) trainer.ttsMode = word.tts_mode;
+  if (word.tts_mode) trainer.ttsMode = word.tts_mode === "modern" ? "piper_pocket" : word.tts_mode;
   ensureSupportedTtsMode();
   await startSession();
   await Promise.all([refreshSamples(true), refreshWakeWordLibrary(true)]);

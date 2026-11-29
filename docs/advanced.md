@@ -7,7 +7,7 @@ commands from the repository root unless a section says otherwise.
 
 ## Balanced English voices on NVIDIA
 
-English modern/hybrid generation targets **25% younger children, 25% older
+English Piper + Pocket / hybrid generation targets **25% younger children, 25% older
 children, 10% teenagers, and 40% adults**, counted after quality checks. The first
 run downloads pinned JIBO Kids and SpeechOcean762 releases (about 3 GB) and curates
 complete, transcript-paired voice references. Both audio releases list CC BY 4.0;
@@ -220,7 +220,7 @@ Pocket runs on CPU with two threads by default (`MWW_POCKET_THREADS` overrides t
 
 Pocket cloning requires access to [kyutai/pocket-tts](https://huggingface.co/kyutai/pocket-tts). Accept the model conditions and provide `HF_TOKEN` or an existing Hugging Face login. The trainer preserves an existing login path while keeping model downloads in its own cache. A model without cloning support fails explicitly; it cannot silently replace a child reference with an adult preset.
 
-`Qwen + Pocket + Piper` uses Piper when a compatible model exists. `Modern only` uses Qwen/Pocket for supported languages. `Piper only` preserves the legacy comparison route. Languages formerly supplied only by OmniVoice/MOSS now require Piper; the picker reflects the available route. The provider-policy change invalidates old modern corpora and derived features while retaining reusable reference datasets and model downloads.
+`Qwen + Pocket + Piper` retains all three providers. `Piper + Pocket · lightweight cloning` replaces `Modern only`: Pocket handles child/teen reference cloning, while Piper and Pocket contribute adult voices. It never installs, loads, or falls back to Qwen. Pocket cloning access is checked before generating a new corpus, and matching completed corpora are reused without loading the model. `Piper only` preserves the legacy adult-voice route. Legacy `modern` settings migrate to `piper_pocket`; their old Qwen/Pocket corpus is regenerated once for the changed provider mix. Languages formerly supplied only by OmniVoice/MOSS now require Piper; the picker reflects the available route. The provider-policy change invalidates old modern corpora and derived features while retaining reusable reference datasets and model downloads.
 
 Reference-audio QA uses eight CPU workers on Apple Silicon Macs with at least
 24 CPU cores, capped at 24 compute threads in total. Other CPUs use up to four
@@ -293,7 +293,7 @@ The first training run downloads and prepares missing training assets into `/dat
 
 - isolated Python environments for each selected modern TTS engine
 - selected TTS model weights and the direct generated corpus
-- additional language-specific Piper voices only when hybrid or legacy Piper mode is selected
+- additional language-specific Piper voices when Piper + Pocket, hybrid, or legacy Piper mode is selected
 - negative datasets and background data
 - the Python training environment
 - generated samples and augmented feature caches

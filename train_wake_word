@@ -20,7 +20,7 @@ Usage: train_wake_word [ --samples=<samples> ] [ --batch-size=<batch_size> ]
                        [ --training-steps=<steps> ] [ --cleanup-work-dir ]
                        [ --language=<lang> ]
                        [ --english-accent=<accent> ]
-                       [ --tts-mode=<modern|hybrid|piper> ]
+                       [ --tts-mode=<piper_pocket|hybrid|piper> ]
                        [ --tts-voice-count=<voices> ]
                        [ --child-voice-mix=<balanced|off> ]
                        <wake_word> [ <wake_word_title> ]
@@ -45,8 +45,8 @@ Options:
 
 --english-accent:     English accent emphasis. Default: ${DEFAULT_ENGLISH_ACCENT}
 
---tts-mode:           TTS source: modern (Qwen3 and Pocket TTS where
-                      supported), hybrid (modern plus Piper), or piper.
+--tts-mode:           TTS source: piper_pocket (lightweight cloning), hybrid
+                      (Qwen3 + Pocket + Piper), or piper.
                       Default: ${DEFAULT_TTS_MODE}
 
 --tts-voice-count:    Deprecated compatibility option; direct generation ignores it.
@@ -70,6 +70,16 @@ Options:
 EOF
     exit 1
 fi
+
+TTS_MODE="$(echo "${TTS_MODE}" | tr '[:upper:]' '[:lower:]')"
+case "${TTS_MODE}" in
+    modern|piper-pocket|piper+pocket) TTS_MODE="piper_pocket" ;;
+    piper_pocket|hybrid|piper) ;;
+    *)
+        echo "ERROR: --tts-mode must be piper_pocket, hybrid, or piper." >&2
+        exit 2
+        ;;
+esac
 
 case "${CHILD_VOICE_MIX}" in balanced|off) ;; *) echo "ERROR: --child-voice-mix must be balanced or off." >&2; exit 2 ;; esac
 export MWW_CHILD_VOICE_MIX="${CHILD_VOICE_MIX}"

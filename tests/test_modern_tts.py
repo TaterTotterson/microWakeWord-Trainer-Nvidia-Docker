@@ -115,7 +115,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey_tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=1,
                 batch_size=4,
                 voice_count=2,
@@ -177,7 +177,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey_tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=1,
                 batch_size=4,
                 voice_count=2,
@@ -209,7 +209,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey_tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=2,
                 batch_size=4,
                 voice_count=2,
@@ -285,7 +285,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey_tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=1,
                 batch_size=4,
                 voice_count=2,
@@ -373,7 +373,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey_tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=1,
                 batch_size=4,
                 voice_count=2,
@@ -434,10 +434,10 @@ class ModernTtsTests(unittest.TestCase):
         ]
         self.assertEqual(
             trainer._resolve_tts_mode_for_language("piper", "en", languages),
-            "modern",
+            "hybrid",
         )
         self.assertEqual(
-            trainer._resolve_tts_mode_for_language("modern", "legacy", languages),
+            trainer._resolve_tts_mode_for_language("hybrid", "legacy", languages),
             "piper",
         )
 
@@ -448,7 +448,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey_tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=101,
                 batch_size=8,
                 voice_count=128,
@@ -610,7 +610,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=13,
                 batch_size=4,
                 voice_count=8,
@@ -671,7 +671,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey_tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=8,
                 batch_size=4,
                 voice_count=8,
@@ -701,7 +701,7 @@ class ModernTtsTests(unittest.TestCase):
             args = argparse.Namespace(
                 phrase="hey tater",
                 language="en",
-                tts_mode="modern",
+                tts_mode="hybrid",
                 samples=2,
                 batch_size=1,
                 voice_count=2,

@@ -20,16 +20,16 @@ from tts_config import (
 class TtsConfigTests(unittest.TestCase):
     def test_recommended_languages_use_all_modern_engines(self) -> None:
         self.assertEqual(
-            engines_for_language("en", "modern"),
+            engines_for_language("en", "hybrid"),
             [ENGINE_QWEN3, ENGINE_POCKET],
         )
         self.assertEqual(
-            quality_for_engines(engines_for_language("fr", "modern")),
+            quality_for_engines(engines_for_language("fr", "hybrid")),
             "recommended",
         )
 
     def test_retired_provider_languages_have_no_modern_route(self) -> None:
-        self.assertEqual(engines_for_language("zu", "modern"), [])
+        self.assertEqual(engines_for_language("zu", "hybrid"), [])
         self.assertEqual(quality_for_engines([ENGINE_OMNIVOICE]), "experimental")
 
     def test_hybrid_and_legacy_modes_require_available_piper(self) -> None:

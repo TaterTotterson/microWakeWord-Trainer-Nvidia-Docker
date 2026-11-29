@@ -15,6 +15,7 @@ import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tts_config import normalize_tts_mode
 from voice_mix import SAMPLE_METADATA_NAME, VOICE_MIX_VERSION, child_voice_mix_enabled, read_sample_metadata
 from cli.child_voice_data import DATA_VERSION
 
@@ -100,7 +101,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--data-dir", type=Path, required=True)
     result.add_argument("--language", default="en")
     result.add_argument("--english-accent", default="mixed")
-    result.add_argument("--tts-mode", default="modern")
+    result.add_argument("--tts-mode", default="hybrid")
     result.add_argument("--child-voice-mix", choices=("balanced", "off"), default=os.environ.get("MWW_CHILD_VOICE_MIX", "balanced"))
     result.add_argument("--batch-size", type=int, default=8)
     result.add_argument("--voice-count", type=int, default=128)
@@ -110,6 +111,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = parser().parse_args()
+    args.tts_mode = normalize_tts_mode(args.tts_mode)
     phrases = parse_phrases(args.phrases_json, args.target_phrase)
     root = args.root_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)

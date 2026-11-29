@@ -18,14 +18,14 @@ if [ "${HELP}" == "true" ] || [ -z "${WAKE_WORD}" ] ; then
     cat <<EOF >&2
 Usage: $0 [ --samples=<samples> ] [ --batch-size=<batch_size> ]
           [ --language=<lang> ] [ --english-accent=<accent> ]
-          [ --tts-mode=<modern|hybrid|piper> ]
+          [ --tts-mode=<piper_pocket|hybrid|piper> ]
           [ --tts-voice-count=<voices> ] [ --child-voice-mix=<balanced|off> ] <wake_word>
 
 --samples:            Number of samples to generate. Default: ${DEFAULT_SAMPLES}
 --batch-size:         Generation batch size. Default: ${DEFAULT_BATCH_SIZE}
 --language:           TTS language code. Default: ${DEFAULT_LANGUAGE}
 --english-accent:     English accent emphasis. Default: ${DEFAULT_ENGLISH_ACCENT}
---tts-mode:           modern, hybrid, or piper. Default: ${DEFAULT_TTS_MODE}
+--tts-mode:           piper_pocket (lightweight cloning), hybrid (all three), or piper. Default: ${DEFAULT_TTS_MODE}
 --tts-voice-count:    Deprecated compatibility option; direct generation ignores it.
 --child-voice-mix:    balanced (50% children, 10% teens, 40% adults) or off.
 <wake_word>           Required phrase to synthesize.
@@ -33,10 +33,12 @@ EOF
     exit 1
 fi
 
+TTS_MODE="$(echo "${TTS_MODE}" | tr '[:upper:]' '[:lower:]')"
 case "${TTS_MODE}" in
-    modern|hybrid|piper) ;;
+    modern|piper-pocket|piper+pocket) TTS_MODE="piper_pocket" ;;
+    piper_pocket|hybrid|piper) ;;
     *)
-        echo "ERROR: --tts-mode must be modern, hybrid, or piper." >&2
+        echo "ERROR: --tts-mode must be piper_pocket, hybrid, or piper." >&2
         exit 2
         ;;
 esac

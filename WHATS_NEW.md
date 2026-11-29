@@ -1,3 +1,4 @@
+- Replace Qwen + Pocket only with a lightweight Piper + Pocket cloning mode. Preserve the balanced child/teen/adult quotas, check Pocket access before generating, and keep Qwen out of generation and refills in this mode. Existing modern-only selections migrate and regenerate once under the new provider mix.
 - Add an English voice mix of 50% children, 10% teenagers and 40% adults, with separate younger/older child quotas and reusable JIBO and SpeechOcean reference voices.
 - Generate modern speech with Qwen and Pocket voice cloning; retain Piper-only and hybrid modes. Remove MOSS and Omni from active generation, validate final audio with speech checks, and bound voice/pitch/speed variation.
 - Keep source speakers together across training, validation and testing, including cloned takes, hard-negative phrases and wake-boundary examples. Limit extra pitch augmentation for the age-balanced corpus.

@@ -24,6 +24,8 @@ versions, and copy the JSON links for your devices.
 
 Age-balanced English child/teen/adult voices, Qwen and Pocket cloning, bounded false-wake refinement, corrected calibration state, and a cleaner pipeline overview. See [what changed](WHATS_NEW.md) for all updates and fixes.
 
+Choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
+
 ## Use your models with Tater or Home Assistant
 
 Choose the satellite firmware for your hardware, then manage its wake words in
