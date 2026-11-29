@@ -17,6 +17,36 @@ LANGUAGES = {"en", "fr", "de", "it", "pt", "es"}
 STAGES = {"preparing", "waiting", "checking", "downloading", "needs_agreement", "needs_login", "ready", "error"}
 
 
+# The full cloning checkpoint and tokenizer revisions in Pocket TTS 4.0.1's
+# bundled language configs. Never mistake the public non-cloning weights for
+# the gated cloning checkpoint. Cache discovery uses no network or Torch load.
+CACHE_SNAPSHOTS = {
+    "en": ("english", "db04f0e653473e5c7333c69686ac92b7460b0c1d", "00eac05ed3d16bdc3f6b5d598874019c34a89214"),
+    "fr": ("french", "3e82814a68665eec246ff649b14c71331f955c06", "8843db76457a91db32077edf8dfcd1c0e3e755fd"),
+    "de": ("german", "3e82814a68665eec246ff649b14c71331f955c06", "4e1e0a3e611c51c0b4ed8174fc10f32a54644303"),
+    "it": ("italian", "3e82814a68665eec246ff649b14c71331f955c06", "4e1e0a3e611c51c0b4ed8174fc10f32a54644303"),
+    "pt": ("portuguese", "3e82814a68665eec246ff649b14c71331f955c06", "4e1e0a3e611c51c0b4ed8174fc10f32a54644303"),
+    "es": ("spanish", "3e82814a68665eec246ff649b14c71331f955c06", "4e1e0a3e611c51c0b4ed8174fc10f32a54644303"),
+}
+
+
+def complete_cloning_checkpoint(path: Path) -> bool:
+    """Check the small safetensors header and payload length, without loading weights."""
+    with path.open("rb") as stream:
+        length = int.from_bytes(stream.read(8), "little")
+        if not 0 < length <= 16 * 1024 * 1024:
+            return False
+        header = json.loads(stream.read(length))
+    if not isinstance(header, dict) or "flow_lm.speaker_proj_weight" not in header:
+        return False
+    offsets = [item["data_offsets"] for key, item in header.items() if key != "__metadata__"]
+    if not offsets or any(not isinstance(pair, list) or len(pair) != 2
+                          or any(type(value) is not int for value in pair)
+                          or not 0 <= pair[0] <= pair[1] for pair in offsets):
+        return False
+    return path.stat().st_size == 8 + length + max(pair[1] for pair in offsets)
+
+
 class PocketSetup:
     def __init__(self, root: Path, data: Path):
         self.root, self.data = root, data
@@ -27,19 +57,72 @@ class PocketSetup:
         self.state = {"stage": "not_ready", "message": "One-time agreement and sign-in required for Pocket voice cloning.", "language": "en"}
 
     def marker(self, language: str) -> Path:
-        return self.data / "tts-envs/pocket" / f".cloning-ready-{language}.json"
+        # Environment installers replace tts-envs/pocket. Keep readiness with
+        # the persistent model cache, which app updates also preserve.
+        return self.data / ".cache/huggingface/pocket-setup" / f".cloning-ready-{language}.json"
 
-    def cached(self, language: str) -> bool:
+    def _read_ready_record(self, marker: Path, language: str) -> dict | None:
         try:
-            record = json.loads(self.marker(language).read_text())
+            record = json.loads(marker.read_text())
             if (not isinstance(record, dict) or record.get("setup_version") != 1
                     or record.get("pocket_version") != "4.0.1" or record.get("language") != language
                     or not isinstance(record.get("files"), dict) or not record["files"]):
-                return False
+                return None
             cache = (self.data / ".cache/huggingface/hub").resolve()
-            return all(Path(name).resolve().is_relative_to(cache) and int(size) > 0
-                       and Path(name).stat().st_size == size for name, size in record["files"].items())
+            if all(Path(name).resolve().is_relative_to(cache) and int(size) > 0
+                   and Path(name).stat().st_size == size for name, size in record["files"].items()):
+                return record
         except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
+
+    def _remember_ready(self, language: str, record: dict) -> None:
+        marker = self.marker(language)
+        temporary = marker.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            temporary.write_text(json.dumps(record))
+            temporary.replace(marker)
+        except OSError:
+            # A readable downloaded model is still ready when the cache is
+            # read-only. Readiness must not depend on writing a UI receipt.
+            pass
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def cached(self, language: str) -> bool:
+        marker = self.marker(language)
+        legacy = self.data / "tts-envs/pocket" / f".cloning-ready-{language}.json"
+        for candidate in (marker, legacy):
+            record = self._read_ready_record(candidate, language)
+            if record is not None:
+                if candidate != marker:
+                    self._remember_ready(language, record)
+                return True
+        # Older training runs downloaded Pocket directly, without completing
+        # the setup dialog. Updates and venv rebuilds must recognize that cache.
+        try:
+            name, weights_revision, tokenizer_revision = CACHE_SNAPSHOTS[language]
+            cache = (self.data / ".cache/huggingface/hub").resolve()
+            weights = (cache / "models--kyutai--pocket-tts" / "snapshots" / weights_revision
+                       / "languages" / name / "model.safetensors").resolve(strict=True)
+            tokenizer = (cache / "models--kyutai--pocket-tts-without-voice-cloning" / "snapshots"
+                         / tokenizer_revision / "languages" / name / "tokenizer.json").resolve(strict=True)
+            if not all(path.is_relative_to(cache) and path.is_file() for path in (weights, tokenizer)):
+                return False
+            if not complete_cloning_checkpoint(weights) or tokenizer.stat().st_size > 16 * 1024 * 1024:
+                return False
+            tokens = json.loads(tokenizer.read_text())
+            if not isinstance(tokens.get("model"), dict) or not tokens["model"].get("vocab"):
+                return False
+            record = {"setup_version": 1, "pocket_version": "4.0.1", "language": language,
+                      "files": {str(path): path.stat().st_size for path in (weights, tokenizer)}}
+            self._remember_ready(language, record)
+            return True
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return False
 
     def status(self, language: str = "en") -> dict:
@@ -56,7 +139,7 @@ class PocketSetup:
             if state.get("stage") != "waiting":
                 for key in ("verification_url", "user_code", "expires_at"):
                     state.pop(key, None)
-            return {**state, "ready": ready and not busy, "busy": busy, "agreement_url": AGREEMENT_URL}
+            return {**state, "ready": ready, "busy": busy, "agreement_url": AGREEMENT_URL}
 
     def environment(self) -> dict[str, str]:
         environment = dict(os.environ)

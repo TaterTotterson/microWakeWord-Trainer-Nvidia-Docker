@@ -16,4 +16,4 @@ export HF_HUB_CACHE="${HF_HOME}/hub"
 export HUGGINGFACE_HUB_CACHE="${HF_HUB_CACHE}"
 action=connect
 if [ "${CHECK:-false}" = "true" ]; then action=check; fi
-exec "${DATA_DIR}/tts-envs/pocket/bin/python" "${PROGDIR}/pocket_setup_worker.py"     --action="${action}" --language="${LANGUAGE}"     --marker="${DATA_DIR}/tts-envs/pocket/.cloning-ready-${LANGUAGE}.json" --human
+exec "${DATA_DIR}/tts-envs/pocket/bin/python" "${PROGDIR}/pocket_setup_worker.py"     --action="${action}" --language="${LANGUAGE}"     --marker="${HF_HOME}/pocket-setup/.cloning-ready-${LANGUAGE}.json" --human

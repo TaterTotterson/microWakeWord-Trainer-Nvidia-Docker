@@ -1,5 +1,3 @@
-- Automatically retry interrupted training-data downloads up to four times per source, use configured fallback mirrors, and replace incomplete or damaged cached files without manual cleanup.
-- Validate complete ZIP/TAR archives, downloaded file lengths, WAV headers, and pinned dataset checksums before using a download. Publish completed downloads atomically and reuse verified caches.
-- Recover interrupted dataset preparation while retaining completed audio and features. Write converted WAVs atomically and keep completed negative-dataset counts so later runs do not repeat successful work.
-- Apply download recovery across AudioSet (including its streaming fallback), FMA, CHiME-Home, room impulse responses, negative training features, JIBO/SpeechOcean references, and the shared openWakeWord/NanoWakeWord feature bank.
-- Fix the Whisper/PyAV audio-decoder incompatibility on fresh installs. Use the compatible PyAV range, test real WAV decoding at startup, and automatically repair affected recorder environments while preserving downloaded models and training data.
+- Fix the Pocket setup banner returning after an update when the full cloning model is already downloaded. Recognize complete cached cloning weights and the matching tokenizer without another sign-in, network check, or model load.
+- Store Pocket readiness with the persistent model cache, migrate existing setup records, and recover readiness after environment rebuilds or moving the data folder.
+- Keep setup hidden for an available model during a manual setup check. Missing, incomplete, or public non-cloning downloads still require setup; Pocket setup remains available under More.

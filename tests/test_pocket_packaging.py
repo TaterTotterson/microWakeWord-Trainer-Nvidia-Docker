@@ -41,7 +41,7 @@ class PocketPackagingTests(unittest.TestCase):
             self.assertIn(str(data / '.cache/huggingface/token'), result.stdout)
             self.assertIn('--action=connect', result.stdout)
             self.assertIn('--human', result.stdout)
-            self.assertIn('--marker='+str(data / 'tts-envs/pocket/.cloning-ready-en.json'), result.stdout)
+            self.assertIn('--marker='+str(data / '.cache/huggingface/pocket-setup/.cloning-ready-en.json'), result.stdout)
 
 
 if __name__ == '__main__':
