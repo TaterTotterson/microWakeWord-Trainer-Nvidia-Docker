@@ -12,7 +12,7 @@ ENV MWW_BLACKWELL_TF_WHEEL_URL=https://github.com/chivitiH/tensorflow-blackwell-
 # System deps. Python 3.12 remains the main trainer/runtime venv, while
 # Python 3.13 is used only for the Blackwell TensorFlow training step.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    software-properties-common ca-certificates curl git wget unzip patch \
+    software-properties-common ca-certificates curl git gh procps wget unzip patch \
     ninja-build build-essential cmake pkg-config nano less libgomp1 \
     ffmpeg sox libsox-fmt-all libsndfile1 espeak-ng \
  && add-apt-repository -y ppa:deadsnakes/ppa \
@@ -47,6 +47,13 @@ COPY --chown=root:root --chmod=0644 \
     tts_config.py \
     pocket_setup.py \
     watcher_process.py \
+    community_api.py \
+    community_worker.py \
+    community_storage.py \
+    community_job.py \
+    watcher.sh \
+    watcher_claims.sh \
+    watcher_cleanup.py \
     voice_mix.py \
     mww_hard_negatives.py \
     nanowakeword_stage.py \

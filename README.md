@@ -20,9 +20,9 @@ models with an NVIDIA GPU in Docker, with a per-word **wake-boundary model**
 for compatible satellites. Use the guided UI to add recordings, train, compare
 versions, and copy the JSON links for your devices.
 
-## Release 48.3
+## Release 48.4
 
-Keep Pocket setup hidden when its cloning model is already downloaded, including after app updates, environment rebuilds, and data-folder moves. See [what changed](WHATS_NEW.md) for all updates and fixes.
+Help train requested wake words from **More → Community training**. Connect GitHub, follow progress, track contributions, and reclaim community job space while keeping personal words and reusable downloads. See [what changed](WHATS_NEW.md) for all updates and fixes.
 
 Choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
 
@@ -77,7 +77,7 @@ That image uses the unofficial
 [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
 licensed **CC BY-NC 4.0**.
 
-To pin a release, use `:v48.3` or `:v48.3-blackwell` instead of a rolling tag.
+To pin a release, use `:v48.4` or `:v48.4-blackwell` instead of a rolling tag.
 To update, pull the chosen tag and recreate the container with the same data
 mount. The first training run downloads models and datasets and needs extra
 time and disk space; later runs reuse the cached files.
@@ -202,3 +202,10 @@ category before deleting it.
 
 This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 The Tater name and logo are governed by the [Tater Trademark Policy](TRADEMARKS.md).
+
+## Community training worker
+
+Open **More → Community training** to connect GitHub and help train requested
+wake words. Includes progress, contribution history, pause/stop controls, and
+cleanup of isolated community jobs while keeping shared downloads and personal
+wake words. See [Community training](docs/community-training.md).

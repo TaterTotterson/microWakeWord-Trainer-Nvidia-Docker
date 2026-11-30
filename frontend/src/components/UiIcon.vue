@@ -21,6 +21,8 @@ defineProps<{ name: string }>();
     <template v-else-if="name === 'check'"><circle cx="12" cy="12" r="9" /><path d="m8 12 3 3 5-6" /></template>
     <path v-else-if="name === 'link'" d="m10 13 4-4m-6 6-2 2a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0m2 2 2-2a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0" />
     <template v-else-if="name === 'stop'"><rect x="4" y="4" width="16" height="16" rx="2" /></template>
+    <path v-else-if="name === 'trash'" d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+    <template v-else-if="name === 'settings'"><path d="M4 6h16M4 12h16M4 18h16" /><circle cx="8" cy="6" r="2" /><circle cx="16" cy="12" r="2" /><circle cx="10" cy="18" r="2" /></template>
     <circle v-else cx="12" cy="12" r="8" />
   </svg>
 </template>

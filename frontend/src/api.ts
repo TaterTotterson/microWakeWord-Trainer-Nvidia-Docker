@@ -29,7 +29,7 @@ export function getJson<T = JsonRecord>(path: string): Promise<T> {
   if (existing) return existing as Promise<T>;
   const load = async () => {
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), path === "/api/data" ? 120000 : 20000);
+    const timeout = window.setTimeout(() => controller.abort(), (path === "/api/data" || path === "/api/community/status?storage=true") ? 120000 : 20000);
     try {
       return await request<T>(path, { signal: controller.signal });
     } finally {

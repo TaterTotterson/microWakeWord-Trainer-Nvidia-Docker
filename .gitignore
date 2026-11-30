@@ -6,3 +6,6 @@ frontend/node_modules/
 __pycache__/
 *.py[cod]
 child-voices/
+
+# Private community worker login, history, and job workspaces
+community-training/

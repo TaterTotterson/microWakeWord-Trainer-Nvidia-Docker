@@ -1,6 +1,6 @@
 import type { JsonRecord } from "./api";
 
-export type ViewName = "home" | "word" | "training" | "trainer" | "auto" | "firmware" | "captured" | "samples" | "data";
+export type ViewName = "community" | "home" | "word" | "training" | "trainer" | "auto" | "firmware" | "captured" | "samples" | "data";
 export type SampleBucket = "personal" | "negative";
 
 export interface LanguageOption extends JsonRecord {
