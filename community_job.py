@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-from community_storage import (CATALOG, REPOSITORY, SUFFIXES, job_directory, now,
+from community_storage import (CATALOG, COMMUNITY_TTS_MODE, REPOSITORY, SUFFIXES, job_directory, now,
                                prepare_workspace, read_json, write_json)
 
 
@@ -52,7 +52,7 @@ def train(workspace, phrase, safe_word):
         "AUTO_TRAIN_STATE_FILE": str(workspace / "auto_train_state.json"),
         "AUTO_TRAIN_MODEL_DIR": str(workspace / "auto_train_models"),
         "MWW_ARTIFACT_SLUG": safe_word, "MWW_ALLOW_NO_PERSONAL": "true", "MWW_SAMPLES": "50000",
-        "MWW_CHILD_VOICE_MIX": "balanced", "DEFAULT_SAMPLES": "50000",
+        "MWW_CHILD_VOICE_MIX": "balanced", "DEFAULT_SAMPLES": "50000", "MWW_TTS_MODE": COMMUNITY_TTS_MODE,
         "OWW_VENV_DIR": str(Path(os.environ["TATER_WAKE_DATA_DIR"]) / "openwakeword/.venv"),
         "OWW_VENDOR_DIR": str(Path(os.environ["TATER_WAKE_DATA_DIR"]) / "openwakeword/vendor"),
         "NWW_VENV_DIR": str(Path(os.environ["TATER_WAKE_DATA_DIR"]) / "nanowakeword/.venv"),
@@ -92,7 +92,7 @@ def train(workspace, phrase, safe_word):
 
     server._append_train_log = output
     server.STATE["raw_phrase"] = phrase
-    options = dict(tts_mode=os.environ.get("MWW_TTS_MODE", "hybrid"), english_accent="mixed",
+    options = dict(tts_mode=COMMUNITY_TTS_MODE, english_accent="mixed",
                    train_microwakeword=True, train_openwakeword=True,
                    train_nanowakeword_cnn=True, train_nanowakeword_gru=True)
     if (source / "cli").is_dir():

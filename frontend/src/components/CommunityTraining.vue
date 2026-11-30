@@ -21,7 +21,6 @@ const statusError = ref("");
 const notice = ref("");
 const sending = ref(false);
 const workerName = ref("");
-const ttsMode = ref("hybrid");
 const dirty = ref(false);
 const includeUnfinished = ref(false);
 const cleanupOpen = ref(false);
@@ -51,7 +50,7 @@ function bytes(value: number): string {
 function date(value: string): string { return value ? new Date(value).toLocaleString() : ""; }
 function apply(value: WorkerStatus): void {
   state.value = value;
-  if (!dirty.value) { workerName.value = value.config.worker_name; ttsMode.value = value.config.tts_mode; }
+  if (!dirty.value) workerName.value = value.config.worker_name;
 }
 async function refresh(storage = false): Promise<void> {
   const requestRevision = revision;
@@ -82,7 +81,7 @@ async function action(name: string, payload: object = {}): Promise<void> {
 }
 async function enable(): Promise<void> {
   if (dirty.value) {
-    await action("settings", { worker_name: workerName.value, tts_mode: ttsMode.value });
+    await action("settings", { worker_name: workerName.value });
     if (error.value) return;
   }
   await action("enable");
@@ -126,9 +125,9 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
 
         <section class="community-panel"><div class="row"><UiIcon name="settings" /><h3>Worker settings</h3></div>
           <label class="community-field">Worker name<input v-model="workerName" maxlength="64" :disabled="state.running || sending" @input="dirty = true" /></label>
-          <label class="community-field">Voice generation<select v-model="ttsMode" :disabled="state.running || sending" @change="dirty = true"><option value="hybrid">Qwen + Pocket + Piper</option><option value="piper_pocket">Piper + Pocket · lighter</option><option value="piper">Piper only</option></select></label>
-          <p class="muted">50,000 samples per word. Cloning modes use 50% child, 10% teen, and 40% adult voices. Finished models go to V10.</p>
-          <div class="row community-actions"><button type="button" :disabled="!dirty || sending || state.running" @click="action('settings', { worker_name: workerName, tts_mode: ttsMode })">Save settings</button><button type="button" @click="emit('pocket')">Pocket setup</button></div>
+          <div class="community-field"><span>Voice generation</span><strong>Qwen + Pocket + Piper</strong><small class="muted">The same TTS setup is required for V10 community words on every trainer.</small></div>
+          <p class="muted">50,000 samples per word with 50% child, 10% teen, and 40% adult voices. Finished models go to V10.</p>
+          <div class="row community-actions"><button type="button" :disabled="!dirty || sending || state.running" @click="action('settings', { worker_name: workerName })">Save settings</button><button type="button" @click="emit('pocket')">Pocket setup</button></div>
         </section>
       </div>
 

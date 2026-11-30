@@ -20,11 +20,11 @@ models with an NVIDIA GPU in Docker, with a per-word **wake-boundary model**
 for compatible satellites. Use the guided UI to add recordings, train, compare
 versions, and copy the JSON links for your devices.
 
-## Release 48.4
+## Release 48.5
 
-Help train requested wake words from **More → Community training**. Connect GitHub, follow progress, track contributions, and reclaim community job space while keeping personal words and reusable downloads. See [what changed](WHATS_NEW.md) for all updates and fixes.
+V10 community training now uses the fixed **Qwen + Pocket + Piper** TTS setup on both trainers. Saved lighter modes migrate automatically, and community API or environment settings cannot override the recipe. See [what changed](WHATS_NEW.md) for all updates and fixes.
 
-Choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
+For personal wake-word training, choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
 
 ## Use your models with Tater or Home Assistant
 
@@ -77,7 +77,7 @@ That image uses the unofficial
 [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
 licensed **CC BY-NC 4.0**.
 
-To pin a release, use `:v48.4` or `:v48.4-blackwell` instead of a rolling tag.
+To pin a release, use `:v48.5` or `:v48.5-blackwell` instead of a rolling tag.
 To update, pull the chosen tag and recreate the container with the same data
 mount. The first training run downloads models and datasets and needs extra
 time and disk space; later runs reuse the cached files.

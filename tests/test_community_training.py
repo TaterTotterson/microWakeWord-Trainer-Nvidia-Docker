@@ -45,6 +45,34 @@ class CommunityTests(unittest.TestCase):
         (job / "scratch.wav").write_bytes(b"scratch" * 100)
         return job
 
+    def test_saved_lighter_modes_migrate_without_losing_worker_state(self):
+        identity = self.worker.config["worker_id"]
+        history = {"issue-12": {"safe_word": "hey_tater", "finished_at": now()}}
+        auth = self.worker.auth_dir / "gh/hosts.yml"
+        auth.parent.mkdir(); auth.write_text("local-login-fixture")
+        for old_mode in ("piper", "piper_pocket", "modern", "hybrid"):
+            with self.subTest(mode=old_mode):
+                write_json(self.worker.root / "state.json", dict(enabled=True, worker_id=identity,
+                    worker_name="Community PC", tts_mode=old_mode, history=history, account="fixture"))
+                migrated = CommunityWorker(ROOT, self.data, acquire_slot=Mock(), release_slot=Mock(), readiness=Mock())
+                self.addCleanup(migrated.shutdown)
+                self.assertEqual(migrated.config["tts_mode"], "hybrid")
+                self.assertEqual(read_json(self.worker.root / "state.json")["tts_mode"], "hybrid")
+                self.assertTrue(migrated.config["enabled"])
+                self.assertEqual(migrated.config["worker_id"], identity)
+                self.assertEqual(migrated.config["worker_name"], "Community PC")
+                self.assertEqual(migrated.history, history)
+                self.assertEqual(auth.read_text(), "local-login-fixture")
+
+    def test_worker_settings_cannot_select_a_lighter_tts_mode(self):
+        for mode in ("piper", "piper_pocket", "modern", None):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "always uses Qwen"):
+                self.worker.configure({"tts_mode": mode})
+        self.worker.configure({"worker_name": "Community PC"})
+        self.assertEqual(self.worker.config["worker_name"], "Community PC")
+        self.assertEqual(self.worker.config["tts_mode"], "hybrid")
+        self.worker.configure({"tts_mode": "hybrid"})
+
     def test_workspace_shares_reusable_inputs_but_never_personal_words(self):
         personal = self.data / "personal_samples/take.wav"
         personal.parent.mkdir(); personal.write_bytes(b"personal")
@@ -180,9 +208,11 @@ class CommunityTests(unittest.TestCase):
                 self.worker.enable()
         self.assertFalse(self.worker.config["enabled"])
         with patch.object(self.worker, "check_access"):
+            self.worker.config["tts_mode"] = "piper"
             self.worker.readiness.return_value = "Pocket setup is required"
             with self.assertRaisesRegex(RuntimeError, "Pocket"):
                 self.worker.enable()
+        self.worker.readiness.assert_called_once_with("hybrid")
         self.worker.acquire_slot.assert_not_called()
 
     def test_app_auth_does_not_use_shell_tokens_or_global_git_config(self):
@@ -196,17 +226,20 @@ class CommunityTests(unittest.TestCase):
 
     def test_app_job_ignores_shell_watcher_repository_and_storage_overrides(self):
         self.worker.config["enabled"] = True
+        self.worker.config["tts_mode"] = "piper_pocket"
         process = Mock(stdout=io.StringIO(""))
         process.wait.return_value = process.poll.return_value = 0
         slot = acquire_file_slot(self.data / "test-slot")
         try:
-            with patch.dict(os.environ, {"MW_ISSUE_REPO": "other/queue", "MW_CATALOG_DIR": "old-folder", "MW_WATCHER_LOG_DIR": "/personal/logs", "MW_DRY_RUN": "1"}), patch("community_worker.subprocess.Popen", return_value=process) as spawn:
+            with patch.dict(os.environ, {"MW_ISSUE_REPO": "other/queue", "MW_CATALOG_DIR": "old-folder", "MW_WATCHER_LOG_DIR": "/personal/logs", "MW_DRY_RUN": "1", "MWW_TTS_MODE": "piper"}), patch("community_worker.subprocess.Popen", return_value=process) as spawn:
                 self.worker._run_poll(slot)
                 env = spawn.call_args.kwargs["env"]
             self.assertEqual(env["MW_ISSUE_REPO"], REPOSITORY)
             self.assertEqual(env["MW_CATALOG_REPO"], REPOSITORY)
             self.assertEqual(env["MW_CATALOG_DIR"], "microWakeWordsV10")
             self.assertEqual(env["MW_DRY_RUN"], "0")
+            self.assertEqual(env["MWW_TTS_MODE"], "hybrid")
+            self.assertEqual(read_json(self.worker.root / "state.json")["tts_mode"], "hybrid")
             self.assertTrue(env["MW_WATCHER_LOG_DIR"].startswith(str(self.worker.root)))
         finally:
             release_file_slot(slot)
@@ -256,6 +289,10 @@ class CommunityTests(unittest.TestCase):
             self.assertEqual(client.post("/api/community/pause", headers={"Origin": "https://other.example"}).status_code, 403)
             origin = {"Origin": "http://testserver"}
             self.assertEqual(client.post("/api/community/pause", headers=origin).status_code, 200)
+            self.assertEqual(client.post("/api/community/settings", headers=origin,
+                                         json={"tts_mode": "piper"}).status_code, 400)
+            self.assertEqual(client.post("/api/community/settings", headers=origin,
+                                         json={"worker_name": "Community PC"}).status_code, 200)
             self.worker.config["enabled"] = True
             self.assertEqual(client.post("/api/community/cleanup", headers=origin).status_code, 409)
 
@@ -264,8 +301,9 @@ class CommunityTests(unittest.TestCase):
         server = SimpleNamespace(_append_train_log=lambda line: False,
                                  STATE={"training": {"exit_code": 0}}, _run_training_background=Mock(),
                                  _ensure_training_venv=Mock(), DATA_DIR=workspace)
-        with patch.dict(os.environ, {"TATER_WAKE_DATA_DIR": str(self.data)}), patch.dict(sys.modules, {"trainer_server": server}):
+        with patch.dict(os.environ, {"TATER_WAKE_DATA_DIR": str(self.data), "MWW_TTS_MODE": "piper"}), patch.dict(sys.modules, {"trainer_server": server}):
             community_job.train(workspace, "hey tater", "hey_tater")
+            self.assertEqual(os.environ["MWW_TTS_MODE"], "hybrid")
             self.assertEqual(Path(os.environ["PERSONAL_DIR"]), workspace / "personal_samples")
             self.assertEqual(Path(os.environ["TRAINED_WAKE_WORDS_DIR"]), workspace / "trained_wake_words")
             self.assertEqual(Path(os.environ["OWW_VENV_DIR"]), self.data / "openwakeword/.venv")
@@ -274,6 +312,7 @@ class CommunityTests(unittest.TestCase):
                 self.assertIn(str(workspace), os.environ["TRAIN_CMD"])
                 self.assertEqual(os.environ["REC_VENV_DIR"], sys.prefix)
         options = server._run_training_background.call_args.kwargs
+        self.assertEqual(options["tts_mode"], "hybrid")
         self.assertTrue(all(options[name] for name in ("train_microwakeword", "train_openwakeword", "train_nanowakeword_cnn", "train_nanowakeword_gru")))
 
     def test_shutdown_stops_detached_training_workers_before_releasing_slot(self):

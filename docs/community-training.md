@@ -7,9 +7,11 @@ into an optional worker for `TaterTotterson/Tater-Wake-Words`. It is off by defa
    This uses the official GitHub CLI device login. No pasted access token is needed.
 2. The account must accept a collaborator invitation with repository write access.
    **Check access** verifies this; appearing in GitHub's contributor list is not enough.
-3. Choose a worker name and voice mode, finish **Pocket setup** when using cloning,
-   and select **Enable worker**. The default uses Qwen + Pocket + Piper, 50,000
-   samples, and the balanced 50% child / 10% teen / 40% adult English voice mix.
+3. Choose a worker name, finish **Pocket setup**, and select **Enable worker**.
+   Community training always uses Qwen + Pocket + Piper, 50,000 samples, and the
+   balanced 50% child / 10% teen / 40% adult English voice mix. The TTS mode is
+   fixed for V10 on both trainers; saved lighter modes migrate automatically and
+   API or environment overrides cannot select a different mode.
 
 The worker trains MWW, OWW, NanoWakeWord CNN/GRU, and the wake-boundary model using
 the app's normal training pipeline and quality gates. It publishes validated V10

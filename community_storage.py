@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 REPOSITORY = "TaterTotterson/Tater-Wake-Words"
 CATALOG = "microWakeWordsV10"
+COMMUNITY_TTS_MODE = "hybrid"
 SUFFIXES = (".wake-bundle.json", ".esphome.json", ".tflite", ".oww.onnx",
             ".nww.cnn.onnx", ".nww.gru.onnx", ".boundary.tflite")
 # Only reusable, non-personal inputs belong here. Training outputs and recordings

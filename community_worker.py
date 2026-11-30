@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 import uuid
 import zipfile
 
-from community_storage import (CATALOG, REPOSITORY, cleanup_jobs, job_records, owned_directory,
+from community_storage import (CATALOG, COMMUNITY_TTS_MODE, REPOSITORY, cleanup_jobs, job_records, owned_directory,
                                read_json, storage_status, write_json)
 
 EVENT_PREFIX = "COMMUNITY_EVENT "
@@ -37,8 +37,10 @@ class CommunityWorker:
         self.acquire_slot, self.release_slot, self.readiness = acquire_slot, release_slot, readiness
         saved = read_json(self.root / "state.json")
         self.config = {"enabled": False, "worker_name": platform.node().split(".")[0] or "trainer",
-                       "worker_id": str(uuid.uuid4()), "tts_mode": "hybrid"}
-        self.config.update({k: saved[k] for k in self.config if k in saved})
+                       "worker_id": str(uuid.uuid4()), "tts_mode": COMMUNITY_TTS_MODE}
+        # V10 has a fixed recipe. Migrate older selections without changing
+        # the worker identity, enabled state, credentials, or contribution history.
+        self.config.update({k: saved[k] for k in self.config if k in saved and k != "tts_mode"})
         self.config["enabled"] = self.config["enabled"] is True
         self.history = saved.get("history", {}) if isinstance(saved.get("history"), dict) else {}
         self.account = str(saved.get("account") or "")
@@ -58,6 +60,7 @@ class CommunityWorker:
         self._save()
 
     def _save(self):
+        self.config["tts_mode"] = COMMUNITY_TTS_MODE
         write_json(self.root / "state.json", {**self.config, "account": self.account, "history": self.history})
 
     def _import_receipts(self):
@@ -171,12 +174,12 @@ class CommunityWorker:
             if self.process is not None:
                 raise RuntimeError("Pause the worker and wait for its current job before changing settings.")
             name = str(values.get("worker_name", self.config["worker_name"])).strip()
-            mode = values.get("tts_mode", self.config["tts_mode"])
+            mode = values.get("tts_mode", COMMUNITY_TTS_MODE)
             if not name or len(name) > 64 or any(ord(c) < 32 for c in name):
                 raise ValueError("Use a worker name between 1 and 64 characters.")
-            if mode not in {"hybrid", "piper_pocket", "piper"}:
-                raise ValueError("Choose a supported TTS mode.")
-            self.config.update(worker_name=name, tts_mode=mode)
+            if mode != COMMUNITY_TTS_MODE:
+                raise ValueError("Community training always uses Qwen + Pocket + Piper for V10.")
+            self.config.update(worker_name=name, tts_mode=COMMUNITY_TTS_MODE)
             self._save()
 
     def connect(self, owner, *, check_only=False):
@@ -246,7 +249,7 @@ class CommunityWorker:
             if self.auth.get("busy"):
                 raise RuntimeError("Finish GitHub setup first.")
         self.check_access()
-        problem = self.readiness(self.config["tts_mode"])
+        problem = self.readiness(COMMUNITY_TTS_MODE)
         if problem:
             raise RuntimeError(problem)
         with self.lock:
@@ -334,7 +337,7 @@ class CommunityWorker:
                    MW_LABEL_PROCESSING="mww-processing", MW_LABEL_DONE="mww-added", MW_LABEL_FAILED="mww-failed",
                    MW_CLAIM_PREFIX="mww-watcher-claim", MW_CLAIM_TTL_SECONDS="86400", MW_CLAIM_REFRESH_SECONDS="300",
                    MW_CLEANUP_AFTER_PUBLISH="0", MW_CLEANUP_PUBLISHED_BACKLOG="0",
-                   MW_WATCHER_ID=self.config["worker_id"], MWW_TTS_MODE=self.config["tts_mode"],
+                   MW_WATCHER_ID=self.config["worker_id"], MWW_TTS_MODE=COMMUNITY_TTS_MODE,
                    MWW_CHILD_VOICE_MIX="balanced", MW_WATCHER_STATE_DIR=str(self.root / "watcher"),
                    MW_WATCHER_LOG_DIR=str(self.root / "watcher/logs"),
                    MW_CATALOG_REPO_DIR=str(self.root / "catalog"), TATER_WAKE_TMP_ROOT=str(self.root / "tmp"),
@@ -380,7 +383,7 @@ class CommunityWorker:
                         with self.lock:
                             self.stage, self.message = "waiting", "Waiting for personal training to finish."
                     else:
-                        problem = self.readiness(self.config["tts_mode"])
+                        problem = self.readiness(COMMUNITY_TTS_MODE)
                         if problem:
                             raise RuntimeError(problem)
                         self._run_poll(slot)
