@@ -5,13 +5,22 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to build (blank builds the selected ref)
+        type: string
+        default: ""
+      reuse_base_tag:
+        description: Optional published tag whose identical system dependencies can be reused
+        type: string
+        default: ""
 
 permissions:
   contents: write
   packages: write
 
 concurrency:
-  group: docker-publish-${{ github.ref }}
+  group: docker-publish-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: true
 
 env:
@@ -25,18 +34,89 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+          fetch-depth: 0
 
       - name: Validate tag matches trainer version
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
         shell: bash
+        env:
+          TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
         run: |
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           expected_tag="v${version#v}"
-          if [[ "${GITHUB_REF_NAME}" != "${expected_tag}" ]]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match trainer version ${expected_tag}." >&2
+          if [[ "${TAG_NAME}" != "${expected_tag}" ]]; then
+            echo "Tag ${TAG_NAME} does not match trainer version ${expected_tag}." >&2
             exit 1
           fi
+
+      - name: Prepare release Dockerfiles
+        id: build-files
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REUSE_BASE_TAG: ${{ inputs.reuse_base_tag }}
+          IMAGE_REFERENCE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, subprocess, urllib.parse, urllib.request
+          from pathlib import Path
+
+          base_tag = os.environ.get("REUSE_BASE_TAG", "")
+          release_tag = os.environ.get("RELEASE_TAG", "")
+          files = {"standard": "dockerfile", "blackwell": "dockerfile.blackwell"}
+          revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          if base_tag:
+              pattern = r"v[0-9]+(?:\.[0-9]+)*"
+              if not re.fullmatch(pattern, base_tag) or not re.fullmatch(pattern, release_tag) or base_tag == release_tag:
+                  raise SystemExit("Dependency reuse requires distinct existing version tags")
+              base_revision = subprocess.check_output(["git", "rev-parse", base_tag + "^{commit}"], text=True).strip()
+              marker = "# Trainer UI port"
+              # Reject reuse before building either image if OS/CUDA/Python
+              # packages or environment instructions differ from that release.
+              for filename in files.values():
+                  previous = subprocess.check_output(["git", "show", base_tag + ":" + filename], text=True)
+                  current = Path(filename).read_text()
+                  if marker not in previous or marker not in current or previous.split(marker, 1)[0] != current.split(marker, 1)[0]:
+                      raise SystemExit("System dependencies changed; cannot reuse " + filename)
+              image = os.environ["IMAGE_REFERENCE"]
+              repository = image.removeprefix("ghcr.io/")
+              query = urllib.parse.urlencode({"service": "ghcr.io", "scope": "repository:" + repository + ":pull"})
+              with urllib.request.urlopen("https://ghcr.io/token?" + query, timeout=30) as response:
+                  token = json.load(response)["token"]
+
+              def fetch(path):
+                  request = urllib.request.Request("https://ghcr.io/v2/" + repository + path, headers={
+                      "Authorization": "Bearer " + token,
+                      "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json",
+                  })
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      payload = response.read()
+                  return json.loads(payload), "sha256:" + hashlib.sha256(payload).hexdigest()
+
+              Path(".release-build").mkdir(exist_ok=True)
+              for variant, filename in list(files.items()):
+                  tag = base_tag + ("-blackwell" if variant == "blackwell" else "")
+                  manifest, digest = fetch("/manifests/" + tag)
+                  if "manifests" in manifest:
+                      reference = next(item for item in manifest["manifests"] if item.get("platform", {}).get("os") == "linux" and item.get("platform", {}).get("architecture") == "amd64")
+                      manifest, _ = fetch("/manifests/" + reference["digest"])
+                  config, _ = fetch("/blobs/" + manifest["config"]["digest"])
+                  labels = config["config"]["Labels"]
+                  if config.get("os") != "linux" or config.get("architecture") != "amd64" or labels.get("org.opencontainers.image.revision") != base_revision or labels.get("org.opencontainers.image.version") != tag:
+                      raise SystemExit("Published base image does not match its source tag")
+                  destination = Path(".release-build") / filename
+                  destination.write_text("FROM " + image + "@" + digest + "\n"
+                      "RUN rm -rf /root/mww-scripts && mkdir -p /root/mww-scripts\n"
+                      + marker + Path(filename).read_text().split(marker, 1)[1])
+                  files[variant] = str(destination)
+                  print("Reusing verified dependencies from " + tag + "@" + digest)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              for key, value in {**files, "revision": revision}.items():
+                  output.write(key + "=" + value + "\n")
+          PY
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -58,12 +138,15 @@ jobs:
           tags: |
             type=raw,value=latest
             type=ref,event=tag
+            type=raw,value=${{ inputs.release_tag }},enable=${{ inputs.release_tag != '' }},priority=1000
+          labels: |
+            org.opencontainers.image.revision=${{ steps.build-files.outputs.revision }}
 
       - name: Build and push image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: dockerfile
+          file: ${{ steps.build-files.outputs.standard }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
@@ -81,12 +164,15 @@ jobs:
           tags: |
             type=raw,value=blackwell
             type=ref,event=tag,suffix=-blackwell
+            type=raw,value=${{ inputs.release_tag }}-blackwell,enable=${{ inputs.release_tag != '' }},priority=1000
+          labels: |
+            org.opencontainers.image.revision=${{ steps.build-files.outputs.revision }}
 
       - name: Build and push Blackwell image
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: dockerfile.blackwell
+          file: ${{ steps.build-files.outputs.blackwell }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta-blackwell.outputs.tags }}
@@ -95,10 +181,11 @@ jobs:
           cache-to: type=gha,mode=max,scope=mww-trainer-nvidia-docker-blackwell
 
       - name: Create release notes
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ github.ref_name }}
+          TAG_NAME: ${{ inputs.release_tag || github.ref_name }}
+          TARGET_REVISION: ${{ steps.build-files.outputs.revision }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -110,7 +197,7 @@ jobs:
 
           gh api "repos/${REPO}/releases/generate-notes" \
             -f tag_name="${TAG_NAME}" \
-            -f target_commitish="${GITHUB_SHA}" \
+            -f target_commitish="${TARGET_REVISION}" \
             --jq '.body' > "${generated_notes}"
 
           {
