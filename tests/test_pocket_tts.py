@@ -8,6 +8,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+import wave
 from unittest.mock import MagicMock, patch
 
 from tts_config import MODERN_ENGINES, engines_for_language, preserve_huggingface_login
@@ -69,6 +70,11 @@ class PocketTtsTests(unittest.TestCase):
         inputs.write_text("".join(json.dumps({"id": f"take-{index}", "text": "hey tater.", "seed": index + 1, "ref_audio": str(reference)}) + "\n" for index in range(2)))
         torch = MagicMock()
         soundfile = MagicMock()
+        def write_clip(path, *_args, **_kwargs):
+            with wave.open(str(path), "wb") as stream:
+                stream.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+                stream.writeframes(b"\x01\x02" * 240)
+        soundfile.write.side_effect = write_clip
         pocket = SimpleNamespace(TTSModel=SimpleNamespace(load_model=lambda **_: model), export_model_state=lambda state, path: path.write_bytes(b"cached-state"))
         args = ["worker", "--input-jsonl", str(inputs), "--output-dir", str(root / "raw"), "--voice-cache-dir", str(root / "states")]
         with patch.dict(sys.modules, {"torch": torch, "soundfile": soundfile, "pocket_tts": pocket}), patch.object(sys, "argv", args):
@@ -94,7 +100,26 @@ class PocketTtsTests(unittest.TestCase):
             self.assertEqual([call.args[0] for call in torch.manual_seed.call_args_list], [1, 2])
             self.assertEqual(soundfile.write.call_count, 2)
             self.run_worker(root, model)
+            self.assertEqual(model.generate_audio.call_count, 2)
+            self.assertEqual(model.get_state_for_audio_prompt.call_count, 1)
+            (root / "raw/take-1.wav").unlink()
+            self.run_worker(root, model)
+            self.assertEqual(model.generate_audio.call_count, 3)
             self.assertEqual(model.get_state_for_audio_prompt.call_args.args[0].suffix, ".safetensors")
+
+    def test_failed_worker_resumes_without_regenerating_its_completed_clip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            model = MagicMock(has_voice_cloning=True, sample_rate=24000)
+            model.generate_audio.side_effect = [MagicMock(), RuntimeError("worker failed")]
+            with self.assertRaisesRegex(RuntimeError, "worker failed"):
+                self.run_worker(root, model)
+            before = (root / "raw/take-0.wav").stat().st_mtime_ns
+            model.generate_audio.side_effect = None
+            torch, soundfile = self.run_worker(root, model)
+            self.assertEqual(soundfile.write.call_count, 1)
+            self.assertEqual(torch.manual_seed.call_args.args[0], 2)
+            self.assertEqual((root / "raw/take-0.wav").stat().st_mtime_ns, before)
 
     def test_clone_command_uses_isolated_runtime_and_persistent_states(self):
         with tempfile.TemporaryDirectory() as temporary:

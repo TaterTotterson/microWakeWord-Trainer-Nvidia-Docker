@@ -31,6 +31,7 @@ COPY --chown=root:root --chmod=0755 \
 
 COPY --chown=root:root --chmod=0644 \
     tts_config.py \
+    tts_resume.py \
     pocket_setup.py \
     watcher_process.py \
     community_api.py \

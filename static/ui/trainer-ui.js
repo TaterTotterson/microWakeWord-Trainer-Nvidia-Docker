@@ -5610,7 +5610,7 @@ var hu = {
 				height: "56"
 			})]), U("div", null, [g[72] ||= U("h1", null, "Wake Word Trainer", -1), U("div", Gd, [
 				U("span", null, A("NVIDIA · Docker / CUDA"), 1),
-				U("small", null, A("v48.5")),
+				U("small", null, A("v48.6")),
 				U("small", { title: L(Y).liveState === "live" ? "Updates arrive automatically" : "Updates retry automatically when the connection returns" }, A({
 					live: "Live",
 					connecting: "Connecting…",

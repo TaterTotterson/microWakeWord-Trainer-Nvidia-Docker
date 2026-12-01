@@ -1,3 +1,5 @@
-- Require the **Qwen + Pocket + Piper** hybrid TTS mode for V10 community training on both Apple Silicon and NVIDIA Docker. Replace the community TTS picker with a fixed description of the three-engine setup.
-- Migrate saved lighter community modes automatically while preserving the worker identity, login, enabled state, and contribution history. Reject lighter-mode API settings and ignore TTS environment overrides in community jobs and catalog watchers.
-- Keep the existing 50,000-sample, balanced English child/teen/adult setup and training quality checks. Personal wake-word training retains its own TTS choices.
+- Fix **Piper, Pocket, and Qwen** restarting completed TTS work after a generation-worker failure. A fresh-process retry reuses intact clips for the same text, voice, reference audio, seed, and model settings, generating only missing, damaged, or changed clips.
+- Write audio atomically and verify complete WAV frames and checksums before reuse. Progress logs report completed clips reused and the number still remaining.
+- Retry Piper and Qwen with **batch size 1**, keeping that smaller inference batch for later passes of the same engine in the current generation run. Pocket retries in a fresh worker; retries are bounded and cancellation does not restart a worker.
+- Preserve Piper's planned speaker, voice, speed, and noise variation when retrying a subset. Keep the existing speech checks, age quotas, and refill handling.
+- Keep matching, fully generated sample caches valid after this update. Recovery applies to worker failures within a run; restarting the entire trainer still rebuilds an unfinished corpus.

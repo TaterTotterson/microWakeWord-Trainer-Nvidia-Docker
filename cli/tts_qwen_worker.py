@@ -7,6 +7,10 @@ import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tts_resume import ClipCheckpoint
 
 import soundfile as sf
 import torch
@@ -49,9 +53,11 @@ def load_model(model_id: str) -> Qwen3TTSModel:
 
 
 def build_bank(entries: list[dict], output_dir: Path, batch_size: int) -> None:
+    checkpoint = ClipCheckpoint(entries, output_dir, {"engine": "qwen-cuda", "model": VOICE_DESIGN_MODEL, "mode": "bank"})
+    if not checkpoint.pending:
+        return
     model = load_model(VOICE_DESIGN_MODEL)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    for batch in chunks(entries, max(1, batch_size)):
+    for batch in chunks(checkpoint.pending, max(1, batch_size)):
         seed = int(batch[0].get("seed", 0))
         torch.manual_seed(seed)
         if torch.cuda.is_available():
@@ -62,16 +68,20 @@ def build_bank(entries: list[dict], output_dir: Path, batch_size: int) -> None:
             instruct=[str(item["instruct"]) for item in batch],
         )
         for item, wav in zip(batch, wavs):
-            sf.write(output_dir / f"{item['id']}.wav", wav, sample_rate)
+            with checkpoint.writing(item) as temporary:
+                sf.write(temporary, wav, sample_rate, subtype="PCM_16")
+    checkpoint.finish()
 
 
 def generate_direct(entries: list[dict], output_dir: Path, batch_size: int) -> None:
     """Create every final corpus candidate with a fresh voice design."""
 
+    checkpoint = ClipCheckpoint(entries, output_dir, {"engine": "qwen-cuda", "model": VOICE_DESIGN_MODEL, "mode": "direct"})
+    if not checkpoint.pending:
+        return
     model = load_model(VOICE_DESIGN_MODEL)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    completed = 0
-    for batch in chunks(entries, max(1, batch_size)):
+    completed = len(checkpoint.completed)
+    for batch in chunks(checkpoint.pending, max(1, batch_size)):
         seed = int(batch[0].get("seed", completed + 1))
         torch.manual_seed(seed)
         if torch.cuda.is_available():
@@ -89,17 +99,21 @@ def generate_direct(entries: list[dict], output_dir: Path, batch_size: int) -> N
             repetition_penalty=1.12,
         )
         for item, wav in zip(batch, wavs):
-            sf.write(output_dir / f"{item['id']}.wav", wav, sample_rate)
-            completed += 1
+            with checkpoint.writing(item) as temporary:
+                sf.write(temporary, wav, sample_rate, subtype="PCM_16")
+            completed = len(checkpoint.completed)
         if completed % 25 == 0 or completed == len(entries):
             print(f"Qwen direct generation created {completed}/{len(entries)}", flush=True)
+    checkpoint.finish()
 
 
 def generate(entries: list[dict], output_dir: Path, batch_size: int) -> None:
+    checkpoint = ClipCheckpoint(entries, output_dir, {"engine": "qwen-cuda", "model": VOICE_CLONE_MODEL, "mode": "clone"})
+    if not checkpoint.pending:
+        return
     model = load_model(VOICE_CLONE_MODEL)
-    output_dir.mkdir(parents=True, exist_ok=True)
     grouped: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
-    for item in entries:
+    for item in checkpoint.pending:
         key = (
             str(item["ref_audio"]),
             str(item["ref_text"]),
@@ -129,7 +143,12 @@ def generate(entries: list[dict], output_dir: Path, batch_size: int) -> None:
                 repetition_penalty=1.12,
             )
             for item, wav in zip(batch, wavs):
-                sf.write(output_dir / f"{item['id']}.wav", wav, sample_rate)
+                with checkpoint.writing(item) as temporary:
+                    sf.write(temporary, wav, sample_rate, subtype="PCM_16")
+            completed = len(checkpoint.completed)
+            if completed % 25 == 0 or completed == len(entries):
+                print(f"Qwen generated {completed}/{len(entries)}", flush=True)
+    checkpoint.finish()
 
 
 def main() -> int:

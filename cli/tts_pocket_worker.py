@@ -10,7 +10,11 @@ import json
 import logging
 import os
 from pathlib import Path
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tts_resume import ClipCheckpoint
 
 
 POCKET_VERSION = "4.0.1"
@@ -49,6 +53,14 @@ def main() -> int:
     if not entries and not args.check_cloning:
         return 0
 
+    checkpoint = None
+    if not args.check_cloning:
+        checkpoint = ClipCheckpoint(entries, args.output_dir, {
+            "engine": "pocket", "version": POCKET_VERSION, "language": args.language,
+        })
+        if not checkpoint.pending:
+            return 0
+
     import soundfile as sf
     import torch
     from pocket_tts import TTSModel, export_model_state
@@ -70,14 +82,14 @@ def main() -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     args.voice_cache_dir.mkdir(parents=True, exist_ok=True)
     grouped = defaultdict(list)
-    for item in entries:
+    for item in checkpoint.pending:
         item_id = str(item["id"])
         if Path(item_id).name != item_id or item_id in {".", ".."}:
             raise ValueError("Pocket sample IDs must be bare filenames")
         grouped[str(Path(item["ref_audio"]).resolve())].append(item)
 
     started = time.monotonic()
-    completed = 0
+    completed = len(checkpoint.completed)
     print(f"Pocket TTS {POCKET_VERSION}: {args.language}, CPU, {args.threads} threads, {len(grouped)} references", flush=True)
     for reference_name, group in grouped.items():
         reference = Path(reference_name)
@@ -97,10 +109,12 @@ def main() -> int:
         for item in group:
             torch.manual_seed(int(item.get("seed", completed + 1)))
             audio = model.generate_audio(state, str(item["text"]), copy_state=True)
-            sf.write(args.output_dir / f"{item['id']}.wav", audio.detach().cpu().numpy(), model.sample_rate, subtype="PCM_16")
-            completed += 1
+            with checkpoint.writing(item) as temporary:
+                sf.write(temporary, audio.detach().cpu().numpy(), model.sample_rate, subtype="PCM_16")
+            completed = len(checkpoint.completed)
             if completed % 10 == 0 or completed == len(entries):
                 print(f"Pocket generated {completed}/{len(entries)} ({time.monotonic()-started:.1f}s)", flush=True)
+    checkpoint.finish()
     return 0
 
 

@@ -13,7 +13,7 @@ class PocketPackagingTests(unittest.TestCase):
     def test_both_docker_images_include_the_setup_manager_and_supervisor(self):
         for name in ('dockerfile', 'dockerfile.blackwell'):
             source = (ROOT / name).read_text()
-            for module in ('pocket_setup.py', 'watcher_process.py', 'dataset_download.py'):
+            for module in ('pocket_setup.py', 'watcher_process.py', 'dataset_download.py', 'tts_resume.py'):
                 self.assertIn(module, source)
             self.assertIn('cli/', source)
         installer = (ROOT / 'cli/setup_modern_tts_envs').read_text()
