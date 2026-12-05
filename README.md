@@ -19,19 +19,6 @@ Train custom **MicroWakeWord**, **openWakeWord**, and **NanoWakeWord CNN/GRU**
 models with an NVIDIA GPU in Docker. Use the guided UI to add recordings, train,
 compare versions, and copy the JSON links for your devices.
 
-## Wake verifier and boundary model
-
-Include **MicroWakeWord (MWW)** in a full training run to train these companion models:
-
-- **On-device wake verifier (English):** checks detected wakes to help reject
-  noise and similar-sounding phrases.
-- **Wake-boundary model:** finds where the wake phrase ends to preserve commands
-  spoken immediately after it.
-
-Both are included in **Tater bundle JSON** for compatible satellites. Once your
-satellite reports its on-device verifier is active, you can disable **offloaded
-STT wake checks** in Tater or the Home Assistant bridge.
-
 ## Use your models with Tater or Home Assistant
 
 Choose the satellite firmware for your hardware, then manage its wake words in
@@ -106,7 +93,6 @@ Select one or more models during guided setup:
 | **MicroWakeWord (MWW)** | ESP32-S3 satellites, ESPHome, or a shared model for a mixed-device setup. |
 | **openWakeWord (OWW)** | An ONNX detector for compatible Echo and ThirdReality satellites. |
 | **NanoWakeWord (NWW)** | A choice of CNN, GRU, or both architectures for compatible Echo and ThirdReality satellites. |
-| **Wake boundary** | A companion model that locates the end of the wake phrase; trained with a full MWW run. |
 
 On capable satellites, **MWW + OWW** and **MWW + NWW** require both detectors
 to agree before opening a voice session. Train the matching models for the
@@ -114,6 +100,19 @@ policy you want. Include MWW when the same bundle will serve ESP32 satellites;
 those devices use its MWW model. See the bridge's
 [wake-word guide](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#configure-wake-words)
 for model selection and fallback behavior.
+
+### Automatically trained with MWW
+
+A full **MicroWakeWord (MWW)** training run automatically trains:
+
+- **Wake-boundary model:** finds where the wake phrase ends to preserve commands
+  spoken immediately after it.
+- **On-device wake verifier (English):** checks detected wakes to help reject
+  noise and similar-sounding phrases.
+
+Both are included in **Tater bundle JSON** for compatible satellites. Once your
+satellite reports its on-device verifier is active, you can disable **offloaded
+STT wake checks** in Tater or the Home Assistant bridge.
 
 ## Train your first word
 
