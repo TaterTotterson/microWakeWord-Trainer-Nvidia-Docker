@@ -423,8 +423,10 @@ Built on top of:
 - [Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS)
 - [Pocket TTS](https://github.com/kyutai-labs/pocket-tts)
 - [tensorflow-blackwell-python313](https://github.com/chivitiH/tensorflow-blackwell-python313) for the optional RTX 50-series / Blackwell image
-
-The on-device verifier uses a compressed Rhasspy U.S. English Kaldi acoustic
-model and its AmEPD-derived pronunciation dictionary.
-[Acoustic asset provenance](../room_verifier_assets/ACOUSTIC-SOURCE.md) ·
-[Dictionary provenance](../room_verifier_assets/PRONUNCIATION-SOURCE.md)
+- The on-device verifier uses an int8 adaptation of Rhasspy's U.S. English
+  Kaldi acoustic model.
+  [Upstream model](https://github.com/rhasspy/en-us_kaldi-rhasspy) ·
+  [Acoustic asset provenance and MIT license](../room_verifier_assets/ACOUSTIC-SOURCE.md)
+- Rhasspy's pronunciation dictionary is based on Reece Dunn's American English
+  Pronunciation Dictionary (AmEPD).
+  [Dictionary credits and notices](../room_verifier_assets/PRONUNCIATION-SOURCE.md)

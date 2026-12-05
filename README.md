@@ -205,13 +205,6 @@ category before deleting it.
 
 ## License and trademarks
 
-The on-device wake verifier uses an int8 adaptation of Rhasspy's U.S. English
-Kaldi model. The Trainer includes Rhasspy's pronunciation dictionary, based on
-Reece Dunn's American English Pronunciation Dictionary (AmEPD).
-[Rhasspy acoustic model](https://github.com/rhasspy/en-us_kaldi-rhasspy) ·
-[Acoustic asset provenance and MIT license](room_verifier_assets/ACOUSTIC-SOURCE.md) ·
-[Dictionary credits and notices](room_verifier_assets/PRONUNCIATION-SOURCE.md)
-
 This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
 The Tater name and logo are governed by the [Tater Trademark Policy](TRADEMARKS.md).
 
