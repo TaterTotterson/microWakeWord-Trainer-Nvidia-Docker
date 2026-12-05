@@ -95,6 +95,7 @@ def link_or_copy(source: Path, destination: Path) -> None:
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser()
     result.add_argument("--phrases-json", default="[]")
+    result.add_argument("--samples-per-phrase", type=int)
     result.add_argument("--target-phrase", required=True)
     result.add_argument("--root-dir", type=Path, required=True)
     result.add_argument("--generator-script", type=Path, required=True)
@@ -124,6 +125,10 @@ def main() -> int:
         MIN_SAMPLES_PER_PHRASE,
         min(MAX_SAMPLES_PER_PHRASE, MAX_TOTAL_SAMPLES // len(phrases)),
     )
+    if args.samples_per_phrase is not None:
+        if not MIN_SAMPLES_PER_PHRASE <= args.samples_per_phrase <= MAX_SAMPLES_PER_PHRASE:
+            raise SystemExit("Generated negative samples per phrase are out of range.")
+        samples_per_phrase = min(samples_per_phrase, args.samples_per_phrase)
     expected_count = samples_per_phrase * len(phrases)
     generator_script = args.generator_script.resolve()
     signature: dict[str, object] = {

@@ -7,7 +7,9 @@ large model environments have been installed.
 
 from __future__ import annotations
 
-from typing import Iterable
+import json
+from pathlib import Path
+from typing import Iterable, Mapping
 
 
 # Legacy inputs migrate to the lightweight replacement.
@@ -306,3 +308,24 @@ def distribute_samples(total: int, engines: Iterable[str]) -> dict[str, int]:
         engine: quotient + (1 if index < remainder else 0)
         for index, engine in enumerate(ordered)
     }
+
+
+def watcher_reject_phrases(data_dir: Path, phrase: str, environ: Mapping[str, str]) -> list[str]:
+    """Reuse the legacy watcher's MicroWakeWord rejects for its companion models."""
+    if environ.get("MWW_AUTO_REJECT_PHRASES") != "1":
+        return []
+    for work in (data_dir, data_dir / "work"):
+        path = work / "generated_negative_samples" / ".generation_manifest.json"
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("signature"), dict):
+            continue
+        signature = manifest["signature"]
+        target = signature.get("target_phrase")
+        phrases = signature.get("phrases")
+        if (isinstance(target, str) and " ".join(target.casefold().split()) == " ".join(phrase.casefold().split())
+                and isinstance(phrases, list)):
+            return [item for item in phrases if isinstance(item, str) and item.strip()]
+    return []

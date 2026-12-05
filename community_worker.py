@@ -38,7 +38,7 @@ class CommunityWorker:
         saved = read_json(self.root / "state.json")
         self.config = {"enabled": False, "worker_name": platform.node().split(".")[0] or "trainer",
                        "worker_id": str(uuid.uuid4()), "tts_mode": COMMUNITY_TTS_MODE}
-        # V10 has a fixed recipe. Migrate older selections without changing
+        # V11 has a fixed recipe. Migrate older selections without changing
         # the worker identity, enabled state, credentials, or contribution history.
         self.config.update({k: saved[k] for k in self.config if k in saved and k != "tts_mode"})
         self.config["enabled"] = self.config["enabled"] is True
@@ -178,7 +178,7 @@ class CommunityWorker:
             if not name or len(name) > 64 or any(ord(c) < 32 for c in name):
                 raise ValueError("Use a worker name between 1 and 64 characters.")
             if mode != COMMUNITY_TTS_MODE:
-                raise ValueError("Community training always uses Qwen + Pocket + Piper for V10.")
+                raise ValueError("Community training always uses Qwen + Pocket + Piper for V11.")
             self.config.update(worker_name=name, tts_mode=COMMUNITY_TTS_MODE)
             self._save()
 

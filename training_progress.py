@@ -49,6 +49,8 @@ _STAGE_PATTERNS = (
     (re.compile(r"^.*Training dedicated wake-end boundary model"), "boundary", "Training wake boundary"),
     (re.compile(r"^.*Calibrating.*boundary", re.IGNORECASE), "calibration", "Calibrating wake boundary"),
     (re.compile(r"^.*Calibrating.*detector", re.IGNORECASE), "calibration", "Calibrating wake-word detector"),
+    (re.compile(r"^Training on-device wake verifier"), "verifier", "Training on-device wake verifier"),
+    (re.compile(r"^Room verifier replay:"), "verifier", "Replaying wake candidates"),
     (re.compile(r"^.*Packaging.*model", re.IGNORECASE), "package", "Packaging trained models"),
 )
 

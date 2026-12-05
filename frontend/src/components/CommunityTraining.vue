@@ -125,8 +125,8 @@ onBeforeUnmount(() => { disposed = true; if (timer) clearTimeout(timer); });
 
         <section class="community-panel"><div class="row"><UiIcon name="settings" /><h3>Worker settings</h3></div>
           <label class="community-field">Worker name<input v-model="workerName" maxlength="64" :disabled="state.running || sending" @input="dirty = true" /></label>
-          <div class="community-field"><span>Voice generation</span><strong>Qwen + Pocket + Piper</strong><small class="muted">The same TTS setup is required for V10 community words on every trainer.</small></div>
-          <p class="muted">50,000 samples per word with 50% child, 10% teen, and 40% adult voices. Finished models go to V10.</p>
+          <div class="community-field"><span>Voice generation</span><strong>Qwen + Pocket + Piper</strong><small class="muted">The same TTS setup is required for V11 community words on every trainer.</small></div>
+          <p class="muted">50,000 samples per word with 50% child, 10% teen, and 40% adult voices. Finished models go to V11.</p>
           <div class="row community-actions"><button type="button" :disabled="!dirty || sending || state.running" @click="action('settings', { worker_name: workerName })">Save settings</button><button type="button" @click="emit('pocket')">Pocket setup</button></div>
         </section>
       </div>

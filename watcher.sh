@@ -22,7 +22,7 @@ fi
 MW_ISSUE_REPO="${MW_ISSUE_REPO:-TaterTotterson/Tater-Wake-Words}"
 MW_CATALOG_REPO="${MW_CATALOG_REPO:-$MW_ISSUE_REPO}"
 MW_CATALOG_BRANCH="${MW_CATALOG_BRANCH:-main}"
-MW_CATALOG_DIR="${MW_CATALOG_DIR:-microWakeWordsV10}"
+MW_CATALOG_DIR="${MW_CATALOG_DIR:-microWakeWordsV11}"
 # Catalog words use the same three-provider recipe on every worker.
 MWW_TTS_MODE="hybrid"
 MWW_CHILD_VOICE_MIX="${MWW_CHILD_VOICE_MIX:-balanced}"
@@ -324,7 +324,7 @@ repo = Path(sys.argv[1]).resolve()
 catalog_dir = PurePosixPath(sys.argv[2])
 suffixes = (
     ".wake-bundle.json", ".esphome.json", ".boundary.tflite",
-    ".nww.cnn.onnx", ".nww.gru.onnx", ".oww.onnx", ".tflite",
+    ".nww.cnn.onnx", ".nww.gru.onnx", ".oww.onnx", ".tflite", ".verifier.json",
 )
 
 
@@ -367,6 +367,11 @@ def resolve():
         for word in sorted(words):
             for suffix in suffixes:
                 path = catalog_dir / f"{word}{suffix}"
+                if suffix == ".verifier.json" and not git("ls-tree", "MERGE_HEAD", "--", str(path)):
+                    # Remove the losing verifier if the published bundle has none.
+                    if git("ls-tree", "HEAD", "--", str(path)):
+                        paths.append(str(path))
+                    continue
                 target = staging / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(git("show", f"MERGE_HEAD:{path}"))
@@ -623,15 +628,16 @@ recover_catalog_package() {
   (
     cd "$MW_CATALOG_REPO_DIR" || exit 1
     python3 scripts/generate_wake_word_manifest.py
-    git add \
-      "${base}.wake-bundle.json" \
-      "${base}.esphome.json" \
-      "${base}.tflite" \
-      "${base}.oww.onnx" \
-      "${base}.nww.cnn.onnx" \
-      "${base}.nww.gru.onnx" \
-      "${base}.boundary.tflite" \
-      wake_word_manifest.json
+    local files=(
+      "${base}.wake-bundle.json" "${base}.esphome.json" "${base}.tflite"
+      "${base}.oww.onnx" "${base}.nww.cnn.onnx" "${base}.nww.gru.onnx"
+      "${base}.boundary.tflite"
+    )
+    if [[ -f "${base}.verifier.json" ]] && python3 -c \
+        'import json, sys; sys.exit("wake_verifier" not in json.load(open(sys.argv[1])))' "${base}.wake-bundle.json"; then
+      files+=("${base}.verifier.json")
+    fi
+    git add -- "${files[@]}" wake_word_manifest.json
     if ! git diff --cached --quiet; then
       log "Recovering completed local artifacts for $safe_word"
       git commit -m "Add wake word: $safe_word"
@@ -654,6 +660,9 @@ run_issue_worker() {
     export WAKE_WORD_ISSUE_NUMBER="$issue_number"
     export CATALOG_DIR="$MW_CATALOG_DIR"
     export MWW_TTS_MODE MWW_CHILD_VOICE_MIX
+    if [[ "${MW_APP_WORKER:-0}" != "1" ]]; then
+      export MWW_AUTO_REJECT_PHRASES=1
+    fi
     export LABEL_PROCESSING="$MW_LABEL_PROCESSING"
     export LABEL_DONE="$MW_LABEL_DONE"
     export LABEL_FAILED="$MW_LABEL_FAILED"

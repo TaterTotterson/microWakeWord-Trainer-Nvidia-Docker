@@ -76,16 +76,19 @@ from wake_bundle import (
     load_bundle,
     migrate_legacy_micro_manifest,
     publish_micro_wake_word,
+    publish_wake_verifier,
     publish_wake_boundary,
 )
-from training_summary import build_training_summary, training_summary_log_lines
+from training_summary import build_training_summary, build_verifier_summary, training_summary_log_lines
 from pocket_setup import PocketSetup
 from training_overview import OverviewReader
 from training_progress import iter_progress_lines, parse_progress_line
 from voice_mix import normalize_child_voice_mix
-from wake_word_library import active_word, activate_word, list_words, record_run, word_history
+from wake_word_library import active_word, activate_word, delete_word, list_words, record_run, word_history
 from wake_word_versions import (
+    CurrentVersionError,
     artifact_path as version_artifact_path,
+    delete_version,
     publish_version,
     published_run_id,
     run_directory as version_run_directory,
@@ -891,81 +894,99 @@ def _route_legacy_captured_audio() -> int:
 
 def _sync_trained_wake_word_artifacts() -> None:
     """Mirror generated output artifacts into /data/trained_wake_words for live wake-word links."""
-    TRAINED_WAKE_WORDS_DIR.mkdir(parents=True, exist_ok=True)
-    candidate_jsons: list[Path] = []
+    with DATA_MANAGEMENT_LOCK:
+        TRAINED_WAKE_WORDS_DIR.mkdir(parents=True, exist_ok=True)
+        candidate_jsons: list[Path] = []
 
-    output_dir = DATA_DIR / "output"
-    if output_dir.exists():
-        candidate_jsons.extend(output_dir.rglob("*.json"))
+        output_dir = DATA_DIR / "output"
+        if output_dir.exists():
+            candidate_jsons.extend(output_dir.rglob("*.json"))
 
-    # One-time migration for older root-level outputs.
-    candidate_jsons.extend(ROOT_DIR.glob("*.json"))
+        # One-time migration for older root-level outputs.
+        candidate_jsons.extend(ROOT_DIR.glob("*.json"))
 
-    for json_path in sorted(candidate_jsons):
-        if TRAINED_WAKE_WORDS_DIR in json_path.parents:
-            continue
-        try:
-            meta = json.loads(json_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if not isinstance(meta, dict):
-            continue
-
-        model_name = str(meta.get("model") or json_path.with_suffix(".tflite").name).strip()
-        tflite_path = (json_path.parent / Path(model_name).name).resolve()
-        if not tflite_path.exists():
-            fallback = json_path.with_suffix(".tflite")
-            if fallback.exists():
-                tflite_path = fallback.resolve()
-            else:
+        for json_path in sorted(candidate_jsons):
+            if TRAINED_WAKE_WORDS_DIR in json_path.parents:
+                continue
+            try:
+                meta = json.loads(json_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(meta, dict):
                 continue
 
-        model_destination = TRAINED_WAKE_WORDS_DIR / tflite_path.name
-        if not model_destination.exists() or tflite_path.stat().st_mtime > model_destination.stat().st_mtime:
-            shutil.copy2(tflite_path, model_destination)
-        safe_word = json_path.stem
-        canonical_path = TRAINED_WAKE_WORDS_DIR / f"{safe_word}{OWW_BUNDLE_SUFFIX}"
-        if (
-            not canonical_path.exists()
-            or json_path.stat().st_mtime > canonical_path.stat().st_mtime
-            or model_destination.stat().st_mtime > canonical_path.stat().st_mtime
-        ):
-            publish_micro_wake_word(
-                trained_dir=TRAINED_WAKE_WORDS_DIR,
-                safe_word=safe_word,
-                phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
-                metadata=meta,
-                model_path=model_destination,
-            )
-        boundary_source = tflite_path.with_name(f"{safe_word}.boundary.tflite")
-        if boundary_source.is_file():
-            boundary_meta = meta.get("tater_wake_boundary")
-            if not isinstance(boundary_meta, dict):
-                boundary_meta = {}
-            boundary_destination = TRAINED_WAKE_WORDS_DIR / boundary_source.name
-            if (
-                not boundary_destination.exists()
-                or boundary_source.stat().st_mtime > boundary_destination.stat().st_mtime
-            ):
-                shutil.copy2(boundary_source, boundary_destination)
-            publish_wake_boundary(
-                trained_dir=TRAINED_WAKE_WORDS_DIR,
-                safe_word=safe_word,
-                phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
-                model_path=boundary_destination,
-                metadata={
-                    "threshold": float(boundary_meta.get("threshold", 0.80)),
-                    "tensor_arena_size": 64 * 1024,
-                    "training_strategy": "endpoint_hard_negative_v1",
-                    "quality_summary": boundary_meta.get("quality_summary", {}),
-                },
-            )
+            model_name = str(meta.get("model") or json_path.with_suffix(".tflite").name).strip()
+            tflite_path = (json_path.parent / Path(model_name).name).resolve()
+            if not tflite_path.exists():
+                fallback = json_path.with_suffix(".tflite")
+                if fallback.exists():
+                    tflite_path = fallback.resolve()
+                else:
+                    continue
 
-        if json_path.parent == ROOT_DIR:
-            with contextlib.suppress(Exception):
-                json_path.unlink()
-            with contextlib.suppress(Exception):
-                tflite_path.unlink()
+            model_destination = TRAINED_WAKE_WORDS_DIR / tflite_path.name
+            if not model_destination.exists() or tflite_path.stat().st_mtime > model_destination.stat().st_mtime:
+                shutil.copy2(tflite_path, model_destination)
+            safe_word = json_path.stem
+            canonical_path = TRAINED_WAKE_WORDS_DIR / f"{safe_word}{OWW_BUNDLE_SUFFIX}"
+            if (
+                not canonical_path.exists()
+                or json_path.stat().st_mtime > canonical_path.stat().st_mtime
+                or model_destination.stat().st_mtime > canonical_path.stat().st_mtime
+            ):
+                publish_micro_wake_word(
+                    trained_dir=TRAINED_WAKE_WORDS_DIR,
+                    safe_word=safe_word,
+                    phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
+                    metadata=meta,
+                    model_path=model_destination,
+                )
+            verifier_source = tflite_path.with_name(f"{safe_word}.verifier.json")
+            if verifier_source.is_file():
+                bundle = load_bundle(TRAINED_WAKE_WORDS_DIR, safe_word)
+                verifier = bundle.get("wake_verifier", {})
+                detector = bundle.get("micro_wake_word", {})
+                verifier_destination = TRAINED_WAKE_WORDS_DIR / verifier_source.name
+                if (not verifier_destination.is_file() or not verifier
+                        or verifier_source.stat().st_mtime_ns > verifier_destination.stat().st_mtime_ns):
+                    try:
+                        profile = json.loads(verifier_source.read_text(encoding="utf-8"))
+                        if profile.get("detector_sha256") == detector.get("model_sha256"):
+                            publish_wake_verifier(
+                                trained_dir=TRAINED_WAKE_WORDS_DIR, safe_word=safe_word,
+                                model_path=verifier_source,
+                            )
+                    except (ValueError, OSError, AttributeError):
+                        pass
+            boundary_source = tflite_path.with_name(f"{safe_word}.boundary.tflite")
+            if boundary_source.is_file():
+                boundary_meta = meta.get("tater_wake_boundary")
+                if not isinstance(boundary_meta, dict):
+                    boundary_meta = {}
+                boundary_destination = TRAINED_WAKE_WORDS_DIR / boundary_source.name
+                if (
+                    not boundary_destination.exists()
+                    or boundary_source.stat().st_mtime > boundary_destination.stat().st_mtime
+                ):
+                    shutil.copy2(boundary_source, boundary_destination)
+                publish_wake_boundary(
+                    trained_dir=TRAINED_WAKE_WORDS_DIR,
+                    safe_word=safe_word,
+                    phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
+                    model_path=boundary_destination,
+                    metadata={
+                        "threshold": float(boundary_meta.get("threshold", 0.80)),
+                        "tensor_arena_size": 64 * 1024,
+                        "training_strategy": "endpoint_hard_negative_v1",
+                        "quality_summary": boundary_meta.get("quality_summary", {}),
+                    },
+                )
+
+            if json_path.parent == ROOT_DIR:
+                with contextlib.suppress(Exception):
+                    json_path.unlink()
+                with contextlib.suppress(Exception):
+                    tflite_path.unlink()
 
 
 def _metadata_float(value: Any) -> float | None:
@@ -1088,6 +1109,8 @@ def _list_trained_wake_words(base_url: str = "") -> List[Dict[str, Any]]:
                 return value
             fields = {key: pin_url(value) for key, value in fields.items()}
         row.update(fields)
+        if not run_id:
+            row["wake_verifier"] = build_verifier_summary(published_dir, safe, bundle)
         rows.append(row)
     return rows
 
@@ -2198,6 +2221,9 @@ def _start_auto_training() -> Dict[str, Any]:
         available_languages,
     )
     with DATA_MANAGEMENT_LOCK:
+        with AUTO_TRAIN_LOCK:
+            if str(AUTO_TRAIN_CONFIG.get("wake_phrase") or "").strip() != wake_phrase:
+                return {"ok": False, "error": "The Auto Training wake phrase changed."}
         with STATE_LOCK:
             if STATE["training"]["running"] or _COMMUNITY_RESERVED:
                 return {"ok": False, "error": "Training already running."}
@@ -3665,7 +3691,11 @@ def _find_latest_output_pair(output_dir: Path) -> Tuple[Optional[Path], Optional
     if not output_dir.exists():
         return (None, None)
 
-    tflites = sorted(output_dir.rglob("*.tflite"), key=lambda p: p.stat().st_mtime, reverse=True)
+    tflites = sorted(
+        (model for model in output_dir.rglob("*.tflite")
+         if not model.name.endswith((".boundary.tflite", ".oww.tflite", ".bak.tflite"))),
+        key=lambda p: p.stat().st_mtime_ns, reverse=True,
+    )
     if not tflites:
         return (None, None)
 
@@ -3674,7 +3704,7 @@ def _find_latest_output_pair(output_dir: Path) -> Tuple[Optional[Path], Optional
     if js.exists():
         return (tfl, js)
 
-    jsons = sorted(output_dir.rglob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    jsons = sorted((p for p in tfl.parent.glob("*.json") if not p.name.endswith(".verifier.json")), key=lambda p: p.stat().st_mtime, reverse=True)
     return (tfl, jsons[0] if jsons else None)
 
 
@@ -3699,6 +3729,11 @@ def _normalize_output_artifacts(safe_word: str, log_path: Path) -> None:
     new_tfl = tfl.parent / f"{safe_word}.tflite"
     new_js = tfl.parent / f"{safe_word}.json"
     old_tfl_name = tfl.name
+    for companion in (".boundary.tflite", ".verifier.json"):
+        old_artifact = tfl.parent / f"{tfl.stem}{companion}"
+        new_artifact = tfl.parent / f"{safe_word}{companion}"
+        if old_artifact != new_artifact and old_artifact.is_file():
+            old_artifact.replace(new_artifact)
 
     if tfl.resolve() != new_tfl.resolve():
         if new_tfl.exists():
@@ -4124,7 +4159,7 @@ def _run_training_background(
             STATE["training"]["log_lines"] = []
             STATE["training"]["safe_word"] = safe_word
             STATE["training"]["summary"] = None
-            STATE["training"].update(run_id=str(time.time_ns()), selected_models=selected_models, retry_only=False)
+            STATE["training"].update(run_id=str(time.time_ns()), selected_models=selected_models, retry_only=False, language=language)
             STATE["training"]["progress"] = {
                 "stage": "starting",
                 "label": "Preparing training pipeline",
@@ -4205,6 +4240,7 @@ def _run_training_background(
             *(f"NanoWakeWord {item.upper()}" for item in selected_nano),
         ]
         _append_persistent_train_log(log_path, f"→ Selected models: {', '.join(selected_labels)}")
+        _append_persistent_train_log(log_path, f"→ Language: {language}")
         if removed_recorder_library_paths:
             _append_train_log(
                 "→ Isolated TensorFlow training from "
@@ -4215,7 +4251,7 @@ def _run_training_background(
             _append_train_log(f"→ English accent emphasis: {english_accent}")
         if generated_negative_phrases:
             _append_train_log(
-                f"→ Generated negative phrases: {len(generated_negative_phrases)}"
+                f"→ Phrases to reject: {', '.join(generated_negative_phrases)}"
             )
 
         if needs_shared_tts:
@@ -4512,10 +4548,17 @@ def index():
             "<h3>Missing UI</h3><p>Create <code>static/index.html</code>.</p>",
             status_code=500,
         )
-    return HTMLResponse(
-        html_path.read_text(encoding="utf-8"),
-        headers={"Cache-Control": "no-store, max-age=0"},
-    )
+    html = html_path.read_text(encoding="utf-8")
+    # The bundled filenames stay stable, but browsers need a new cache key
+    # whenever the CSS or JavaScript bytes change, even within one app version.
+    for name in ("trainer-ui.css", "trainer-ui.js"):
+        try:
+            revision = hashlib.sha256((STATIC_DIR / "ui" / name).read_bytes()).hexdigest()[:16]
+        except FileNotFoundError:
+            continue
+        url = f"/static/ui/{name}"
+        html = html.replace(f'"{url}"', f'"{url}?v={revision}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store, max-age=0"})
 
 
 @app.post("/api/start_session")
@@ -4556,6 +4599,9 @@ def start_session(payload: Dict[str, Any]):
 
     try:
         with DATA_MANAGEMENT_LOCK:
+            with STATE_LOCK:
+                if STATE.get("safe_word"):
+                    return JSONResponse({"ok": False, "error": "Stop the current session before starting another."}, status_code=409)
             library_result = activate_word(
                 DATA_DIR,
                 safe_word=safe,
@@ -4566,22 +4612,20 @@ def start_session(payload: Dict[str, Any]):
                 workspace_paths=WORD_WORKSPACE_PATHS,
             )
             TRIM_HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+            with STATE_LOCK:
+                STATE["raw_phrase"] = raw
+                STATE["safe_word"] = safe
+                STATE["language"] = language
+                STATE["english_accent"] = english_accent
+                STATE["tts_mode"] = tts_mode
+                STATE["speakers_total"] = speakers_total
+                STATE["takes_per_speaker"] = takes_per_speaker
+            takes = _sync_personal_samples_state()
     except Exception as error:
         return JSONResponse(
             {"ok": False, "error": f"Could not activate saved wake-word data: {error}"},
             status_code=409,
         )
-
-    with STATE_LOCK:
-        STATE["raw_phrase"] = raw
-        STATE["safe_word"] = safe
-        STATE["language"] = language
-        STATE["english_accent"] = english_accent
-        STATE["tts_mode"] = tts_mode
-        STATE["speakers_total"] = speakers_total
-        STATE["takes_per_speaker"] = takes_per_speaker
-        # do not interrupt training if running
-    takes = _sync_personal_samples_state()
 
     _clear_training_log()
 
@@ -4706,13 +4750,17 @@ async def upload_take(
     out_name = f"speaker{speaker_index:02d}_take{take_index:02d}.wav"
 
     data = await file.read()
-    try:
-        result = _save_personal_sample(data, file.filename or out_name, out_name=out_name)
-    except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    with DATA_MANAGEMENT_LOCK:
+        with STATE_LOCK:
+            if STATE.get("safe_word") != safe_word:
+                return JSONResponse({"ok": False, "error": "The active wake word changed. Reopen the recording session."}, status_code=409)
+        try:
+            result = _save_personal_sample(data, file.filename or out_name, out_name=out_name)
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
-    takes = _sync_personal_samples_state()
-    return {"ok": True, **result, "takes_received": len(takes)}
+        takes = _sync_personal_samples_state()
+        return {"ok": True, **result, "takes_received": len(takes)}
 
 
 @app.post("/api/upload_personal_sample")
@@ -4724,13 +4772,17 @@ async def upload_personal_sample(file: UploadFile = File(...)):
         return JSONResponse({"ok": False, "error": "No active session. Call /api/start_session first."}, status_code=400)
 
     data = await file.read()
-    try:
-        result = _save_personal_sample(data, file.filename or "sample")
-    except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    with DATA_MANAGEMENT_LOCK:
+        with STATE_LOCK:
+            if STATE.get("safe_word") != safe_word:
+                return JSONResponse({"ok": False, "error": "The active wake word changed. Reopen the recording session."}, status_code=409)
+        try:
+            result = _save_personal_sample(data, file.filename or "sample")
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
-    takes = _sync_personal_samples_state()
-    return {"ok": True, **result, "takes_received": len(takes)}
+        takes = _sync_personal_samples_state()
+        return {"ok": True, **result, "takes_received": len(takes)}
 
 
 @app.post("/api/upload_captured_audio")
@@ -4756,67 +4808,68 @@ async def upload_captured_audio(
         except Exception:
             return JSONResponse({"ok": False, "error": "metadata_json must be a JSON object"}, status_code=400)
 
-    with STATE_LOCK:
-        current_safe_word = STATE.get("safe_word")
+    with DATA_MANAGEMENT_LOCK:
+        with STATE_LOCK:
+            current_safe_word = STATE.get("safe_word")
 
-    reported_wake_word = wake_word or extra_meta.get("wake_word") or current_safe_word or ""
-    capture_scope = _capture_scope_for_upload(reported_wake_word)
-    capture_dir = _capture_directory(capture_scope)
-    try:
-        result = _save_captured_sample(
-            data,
-            file.filename or "captured",
-            target_dir=capture_dir,
-        )
-    except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        reported_wake_word = wake_word or extra_meta.get("wake_word") or current_safe_word or ""
+        capture_scope = _capture_scope_for_upload(reported_wake_word)
+        capture_dir = _capture_directory(capture_scope)
+        try:
+            result = _save_captured_sample(
+                data,
+                file.filename or "captured",
+                target_dir=capture_dir,
+            )
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
-    audio_path = capture_dir / result["saved_as"]
-    sidecar = {
-        **extra_meta,
-        "saved_as": result["saved_as"],
-        "original_name": result["original_name"],
-        "source_device": source_device or extra_meta.get("source_device") or "",
-        "wake_word": reported_wake_word,
-        "dataset_wake_word": "" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else capture_scope,
-        "assignment_status": "unassigned" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else "assigned",
-        "event_type": (event_type or extra_meta.get("event_type") or "captured").strip() or "captured",
-        "capture_label": extra_meta.get("capture_label") or "",
-        "captured_at": captured_at or extra_meta.get("captured_at") or "",
-        "received_at": datetime.now(timezone.utc).isoformat(),
-        "blocked_by_vad": _parse_bool(extra_meta.get("blocked_by_vad") if blocked_by_vad is None else blocked_by_vad),
-        "max_probability": _parse_float(extra_meta.get("max_probability") if max_probability is None else max_probability),
-        "average_probability": _parse_float(
-            extra_meta.get("average_probability") if average_probability is None else average_probability
-        ),
-        "probability_cutoff": _parse_int(extra_meta.get("probability_cutoff")),
-        "peak_probability_cutoff": _parse_int(extra_meta.get("peak_probability_cutoff")),
-        "active_window_count": _parse_int(extra_meta.get("active_window_count")),
-        "min_active_windows": _parse_int(extra_meta.get("min_active_windows")),
-        "rise_score": _parse_int(extra_meta.get("rise_score")),
-        "vad_max_probability": _parse_int(extra_meta.get("vad_max_probability")),
-        "vad_average_probability": _parse_int(extra_meta.get("vad_average_probability")),
-        "detection_profile": str(extra_meta.get("detection_profile") or "").strip(),
-        "probability_history": _parse_probability_history(extra_meta.get("probability_history")),
-        "notes": notes or extra_meta.get("notes") or "",
-        "converted": result["converted"],
-        "detected_format": result["detected_format"],
-        "final_format": result["final_format"],
-        "postprocess": result["postprocess"],
-        "message": result["message"],
-        "review_status": "pending",
-    }
-    _write_sidecar_json(audio_path, sidecar)
-    with AUTO_TRAIN_LOCK:
-        auto_review_config = dict(AUTO_TRAIN_CONFIG)
-    if auto_review_config.get("enabled") and _captured_event_is_auto_reviewable(sidecar, auto_review_config):
-        _queue_auto_review(_capture_reference(capture_scope, audio_path.name))
+        audio_path = capture_dir / result["saved_as"]
+        sidecar = {
+            **extra_meta,
+            "saved_as": result["saved_as"],
+            "original_name": result["original_name"],
+            "source_device": source_device or extra_meta.get("source_device") or "",
+            "wake_word": reported_wake_word,
+            "dataset_wake_word": "" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else capture_scope,
+            "assignment_status": "unassigned" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else "assigned",
+            "event_type": (event_type or extra_meta.get("event_type") or "captured").strip() or "captured",
+            "capture_label": extra_meta.get("capture_label") or "",
+            "captured_at": captured_at or extra_meta.get("captured_at") or "",
+            "received_at": datetime.now(timezone.utc).isoformat(),
+            "blocked_by_vad": _parse_bool(extra_meta.get("blocked_by_vad") if blocked_by_vad is None else blocked_by_vad),
+            "max_probability": _parse_float(extra_meta.get("max_probability") if max_probability is None else max_probability),
+            "average_probability": _parse_float(
+                extra_meta.get("average_probability") if average_probability is None else average_probability
+            ),
+            "probability_cutoff": _parse_int(extra_meta.get("probability_cutoff")),
+            "peak_probability_cutoff": _parse_int(extra_meta.get("peak_probability_cutoff")),
+            "active_window_count": _parse_int(extra_meta.get("active_window_count")),
+            "min_active_windows": _parse_int(extra_meta.get("min_active_windows")),
+            "rise_score": _parse_int(extra_meta.get("rise_score")),
+            "vad_max_probability": _parse_int(extra_meta.get("vad_max_probability")),
+            "vad_average_probability": _parse_int(extra_meta.get("vad_average_probability")),
+            "detection_profile": str(extra_meta.get("detection_profile") or "").strip(),
+            "probability_history": _parse_probability_history(extra_meta.get("probability_history")),
+            "notes": notes or extra_meta.get("notes") or "",
+            "converted": result["converted"],
+            "detected_format": result["detected_format"],
+            "final_format": result["final_format"],
+            "postprocess": result["postprocess"],
+            "message": result["message"],
+            "review_status": "pending",
+        }
+        _write_sidecar_json(audio_path, sidecar)
+        with AUTO_TRAIN_LOCK:
+            auto_review_config = dict(AUTO_TRAIN_CONFIG)
+        if auto_review_config.get("enabled") and _captured_event_is_auto_reviewable(sidecar, auto_review_config):
+            _queue_auto_review(_capture_reference(capture_scope, audio_path.name))
 
-    return {
-        "ok": True,
-        "item": _captured_item_from_path(audio_path, capture_scope),
-        "captured_count": _all_captured_sample_count(),
-    }
+        return {
+            "ok": True,
+            "item": _captured_item_from_path(audio_path, capture_scope),
+            "captured_count": _all_captured_sample_count(),
+        }
 
 
 @app.post("/api/upload_captured_audio_raw")
@@ -4845,70 +4898,71 @@ async def upload_captured_audio_raw(
     raw_data = await request.body()
     audio_format = (x_audio_format or "wav").strip().lower()
 
-    with STATE_LOCK:
-        current_safe_word = STATE.get("safe_word")
+    with DATA_MANAGEMENT_LOCK:
+        with STATE_LOCK:
+            current_safe_word = STATE.get("safe_word")
 
-    reported_wake_word = x_wake_word or current_safe_word or ""
-    capture_scope = _capture_scope_for_upload(reported_wake_word)
-    capture_dir = _capture_directory(capture_scope)
+        reported_wake_word = x_wake_word or current_safe_word or ""
+        capture_scope = _capture_scope_for_upload(reported_wake_word)
+        capture_dir = _capture_directory(capture_scope)
 
-    # The raw upload is normalized only after its owning wake-word dataset is known.
-    try:
-        if audio_format == "pcm_s16le":
-            data = _pcm_s16le_to_wav_bytes(raw_data)
-            original_name = x_original_name or "captured.raw.wav"
-        elif audio_format in {"wav", "audio/wav", "audio/x-wav"}:
-            data = raw_data
-            original_name = x_original_name or "captured.wav"
-        else:
-            raise ValueError(f"Unsupported x-audio-format '{audio_format}'.")
-        result = _save_captured_sample(data, original_name, target_dir=capture_dir)
-    except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        # The raw upload is normalized only after its owning wake-word dataset is known.
+        try:
+            if audio_format == "pcm_s16le":
+                data = _pcm_s16le_to_wav_bytes(raw_data)
+                original_name = x_original_name or "captured.raw.wav"
+            elif audio_format in {"wav", "audio/wav", "audio/x-wav"}:
+                data = raw_data
+                original_name = x_original_name or "captured.wav"
+            else:
+                raise ValueError(f"Unsupported x-audio-format '{audio_format}'.")
+            result = _save_captured_sample(data, original_name, target_dir=capture_dir)
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
-    audio_path = capture_dir / result["saved_as"]
-    sidecar = {
-        "saved_as": result["saved_as"],
-        "original_name": result["original_name"],
-        "source_device": x_source_device or "",
-        "wake_word": reported_wake_word,
-        "dataset_wake_word": "" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else capture_scope,
-        "assignment_status": "unassigned" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else "assigned",
-        "event_type": (x_event_type or "captured").strip() or "captured",
-        "capture_label": "",
-        "captured_at": x_captured_at or "",
-        "received_at": datetime.now(timezone.utc).isoformat(),
-        "blocked_by_vad": _parse_bool(x_blocked_by_vad),
-        "max_probability": _parse_float(x_max_probability),
-        "average_probability": _parse_float(x_average_probability),
-        "probability_cutoff": _parse_int(x_probability_cutoff),
-        "peak_probability_cutoff": _parse_int(x_peak_probability_cutoff),
-        "active_window_count": _parse_int(x_active_windows),
-        "min_active_windows": _parse_int(x_min_active_windows),
-        "rise_score": _parse_int(x_rise_score),
-        "vad_max_probability": _parse_int(x_vad_max_probability),
-        "vad_average_probability": _parse_int(x_vad_average_probability),
-        "detection_profile": (x_detection_profile or "").strip(),
-        "probability_history": _parse_probability_history(x_probability_history),
-        "notes": x_notes or "",
-        "converted": result["converted"],
-        "detected_format": result["detected_format"],
-        "final_format": result["final_format"],
-        "postprocess": result["postprocess"],
-        "message": result["message"],
-        "review_status": "pending",
-    }
-    _write_sidecar_json(audio_path, sidecar)
-    with AUTO_TRAIN_LOCK:
-        auto_review_config = dict(AUTO_TRAIN_CONFIG)
-    if auto_review_config.get("enabled") and _captured_event_is_auto_reviewable(sidecar, auto_review_config):
-        _queue_auto_review(_capture_reference(capture_scope, audio_path.name))
+        audio_path = capture_dir / result["saved_as"]
+        sidecar = {
+            "saved_as": result["saved_as"],
+            "original_name": result["original_name"],
+            "source_device": x_source_device or "",
+            "wake_word": reported_wake_word,
+            "dataset_wake_word": "" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else capture_scope,
+            "assignment_status": "unassigned" if capture_scope == CAPTURE_UNASSIGNED_SCOPE else "assigned",
+            "event_type": (x_event_type or "captured").strip() or "captured",
+            "capture_label": "",
+            "captured_at": x_captured_at or "",
+            "received_at": datetime.now(timezone.utc).isoformat(),
+            "blocked_by_vad": _parse_bool(x_blocked_by_vad),
+            "max_probability": _parse_float(x_max_probability),
+            "average_probability": _parse_float(x_average_probability),
+            "probability_cutoff": _parse_int(x_probability_cutoff),
+            "peak_probability_cutoff": _parse_int(x_peak_probability_cutoff),
+            "active_window_count": _parse_int(x_active_windows),
+            "min_active_windows": _parse_int(x_min_active_windows),
+            "rise_score": _parse_int(x_rise_score),
+            "vad_max_probability": _parse_int(x_vad_max_probability),
+            "vad_average_probability": _parse_int(x_vad_average_probability),
+            "detection_profile": (x_detection_profile or "").strip(),
+            "probability_history": _parse_probability_history(x_probability_history),
+            "notes": x_notes or "",
+            "converted": result["converted"],
+            "detected_format": result["detected_format"],
+            "final_format": result["final_format"],
+            "postprocess": result["postprocess"],
+            "message": result["message"],
+            "review_status": "pending",
+        }
+        _write_sidecar_json(audio_path, sidecar)
+        with AUTO_TRAIN_LOCK:
+            auto_review_config = dict(AUTO_TRAIN_CONFIG)
+        if auto_review_config.get("enabled") and _captured_event_is_auto_reviewable(sidecar, auto_review_config):
+            _queue_auto_review(_capture_reference(capture_scope, audio_path.name))
 
-    return {
-        "ok": True,
-        "item": _captured_item_from_path(audio_path, capture_scope),
-        "captured_count": _all_captured_sample_count(),
-    }
+        return {
+            "ok": True,
+            "item": _captured_item_from_path(audio_path, capture_scope),
+            "captured_count": _all_captured_sample_count(),
+        }
 
 
 @app.get("/api/captured_audio")
@@ -5239,11 +5293,13 @@ def wake_word_library_history(safe_word: str, request: Request):
 def saved_wake_word_artifact(safe_word: str, run_id: str, filename: str, request: Request):
     try:
         headers = {"Cache-Control": "public, max-age=31536000, immutable"}
-        if filename.endswith(".json"):
-            # Firmware resolves sibling filenames against this immutable URL.
-            # Rewriting them as URLs violates the wake-bundle contract.
+        if filename == f"{safe_word}.esphome.json":
             return JSONResponse(version_json(DATA_DIR, safe_word, run_id, filename), headers=headers)
+        # A bundle can checksum any companion file, including JSON profiles.
+        # Serve the archived bytes and keep sibling references relative.
         path = version_artifact_path(DATA_DIR, safe_word, run_id, filename)
+        if path.suffix == ".json":
+            return FileResponse(str(path), media_type="application/json", headers=headers)
         return FileResponse(str(path), media_type="application/octet-stream", filename=path.name, headers=headers)
     except FileNotFoundError as error:
         return JSONResponse({"ok": False, "error": str(error)}, status_code=404)
@@ -5266,6 +5322,76 @@ def publish_saved_wake_word(safe_word: str, run_id: str):
         return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
     except OSError as error:
         return JSONResponse({"ok": False, "error": f"The published version could not be changed: {error}"}, status_code=500)
+
+
+@app.delete("/api/wake_word_library/{safe_word}")
+def delete_saved_wake_word(safe_word: str, payload: Dict[str, Any]):
+    if safe_name(safe_word) != safe_word:
+        return JSONResponse({"ok": False, "error": "Invalid wake-word id."}, status_code=400)
+    confirmation = payload.get("confirmation")
+    if not isinstance(confirmation, str):
+        return JSONResponse({"ok": False, "error": "Enter the exact wake phrase to confirm deletion."}, status_code=400)
+
+    try:
+        with DATA_MANAGEMENT_LOCK:
+            with STATE_LOCK:
+                if STATE["training"]["running"] or _COMMUNITY_RESERVED:
+                    return JSONResponse({"ok": False, "error": "Wait for training to finish before deleting a wake word."}, status_code=409)
+            lock = acquire_file_slot(COMMUNITY_TRAINING_LOCK)
+            if lock is None:
+                return JSONResponse({"ok": False, "error": "Training is running in another trainer process."}, status_code=409)
+            try:
+                delete_word(
+                    DATA_DIR, trained_dir=TRAINED_WAKE_WORDS_DIR,
+                    safe_word=safe_word, confirmation=confirmation,
+                    workspace_paths=WORD_WORKSPACE_PATHS,
+                    legacy_trained_dir=ROOT_DIR,
+                )
+                with STATE_LOCK:
+                    if STATE.get("safe_word") == safe_word:
+                        STATE.update(raw_phrase=None, safe_word=None, takes=[], takes_received=0)
+                    training = STATE["training"]
+                    if training.get("safe_word") == safe_word or (training.get("summary") or {}).get("safe_word") == safe_word:
+                        training.update(safe_word=None, summary=None, progress=None, log_lines=[], log_path=None, exit_code=None)
+                with AUTO_TRAIN_LOCK:
+                    if _wake_word_key(AUTO_TRAIN_CONFIG.get("wake_phrase")) == safe_word:
+                        AUTO_TRAIN_CONFIG.update(enabled=False, wake_phrase="", generated_negative_phrases=[])
+                        AUTO_TRAIN_STATE.clear()
+                        AUTO_TRAIN_STATE.update(AUTO_TRAIN_DEFAULT_STATE)
+                        AUTO_TRAIN_RUNTIME["training_pending_consumed"] = 0
+                        _save_auto_train_config_locked()
+                        _save_auto_train_state_locked()
+                        _clear_auto_review_queue()
+            finally:
+                release_file_slot(lock)
+        return {"ok": True, "safe_word": safe_word}
+    except FileNotFoundError as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=404)
+    except ValueError as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+    except OSError as error:
+        return JSONResponse({"ok": False, "error": f"The wake word could not be removed completely: {error}"}, status_code=500)
+
+
+@app.delete("/api/wake_word_library/{safe_word}/runs/{run_id}")
+def delete_saved_wake_word_version(safe_word: str, run_id: str):
+    if safe_name(safe_word) != safe_word:
+        return JSONResponse({"ok": False, "error": "Invalid wake-word id."}, status_code=400)
+    try:
+        with DATA_MANAGEMENT_LOCK:
+            with STATE_LOCK:
+                if STATE["training"]["running"] or _COMMUNITY_RESERVED:
+                    return JSONResponse({"ok": False, "error": "Wait for training to finish before deleting a version."}, status_code=409)
+                files_removed = delete_version(DATA_DIR, TRAINED_WAKE_WORDS_DIR, safe_word, run_id)
+        return {"ok": True, "files_removed": files_removed}
+    except CurrentVersionError as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=409)
+    except FileNotFoundError as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=404)
+    except ValueError as error:
+        return JSONResponse({"ok": False, "error": str(error)}, status_code=400)
+    except OSError as error:
+        return JSONResponse({"ok": False, "error": f"The version could not be deleted: {error}"}, status_code=500)
 
 
 @app.get("/api/trained_wake_words/{filename}")
@@ -5317,6 +5443,13 @@ def trained_wake_word_artifact(filename: str, request: Request = None):
         return JSONResponse({"ok": False, "error": "Wake word artifact not found."}, status_code=404)
     media_type = "application/json" if artifact_path.suffix.lower() == ".json" else "application/octet-stream"
     return FileResponse(str(artifact_path), media_type=media_type, filename=artifact_path.name)
+
+
+@app.get("/api/reject_phrase_suggestions")
+def reject_phrase_suggestions(phrase: str = "", language: str = DEFAULT_LANGUAGE):
+    from room_verifier import suggest_reject_phrases
+
+    return {"phrases": suggest_reject_phrases(phrase, language)}
 
 
 @app.post("/api/train")
@@ -5371,7 +5504,9 @@ def train_now(payload: Dict[str, Any] = None):
             status_code=400,
         )
 
-    with STATE_LOCK:
+    with DATA_MANAGEMENT_LOCK, STATE_LOCK:
+        if STATE.get("safe_word") != safe_word:
+            return JSONResponse({"ok": False, "error": "The active wake word changed. Open its setup before training."}, status_code=409)
         if STATE["training"]["running"] or _COMMUNITY_RESERVED:
             return JSONResponse({"ok": False, "error": "Community or personal training is already running."}, status_code=409)
         STATE["training"]["running"] = True

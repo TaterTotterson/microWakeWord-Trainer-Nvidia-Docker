@@ -6,7 +6,7 @@ import ts from "typescript";
 import "vue";
 import { harness, flush } from "./testSupport.mjs";
 
-async function setup(t) {
+async function setup(t, { deferStartup = false } = {}) {
   const env = harness();
   t.mock.method(Date, "now", env.now);
   const initial = { running: false, exit_code: null, log_lines: [] };
@@ -21,6 +21,7 @@ async function setup(t) {
     runs: [{ run_id: "old", safe_word: "hey_tater", is_current: true, completed_at: "2026-11-18" }],
     catalog: [],
     pocket: { ready: true },
+    rejectSuggestions: ["day tater", "ray tater", "hey gator", "hey later", "hey tailor"],
   };
   const calls = [];
   env.host.confirm = () => true;
@@ -28,10 +29,12 @@ async function setup(t) {
   globalThis.document = env.page;
   t.mock.method(globalThis, "fetch", async (path, options) => {
     calls.push({ path, options });
+    if (backend.delay) await backend.delay(path);
     let payload = {};
     if (path === "/api/session") payload = backend.session;
     else if (path.startsWith("/api/pocket/status?")) payload = backend.pocket;
     else if (path === "/api/train") payload = { ok: true };
+    else if (path.startsWith("/api/reject_phrase_suggestions?")) payload = { phrases: backend.rejectSuggestions };
     else if (path === "/api/train_status") payload = { training: backend.training };
     else if (path === "/api/training_overview") {
       if (backend.legacy) return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404, headers: { "Content-Type": "application/json" } });
@@ -43,6 +46,11 @@ async function setup(t) {
     else if (path === "/api/auto_train") payload = backend.auto;
     else if (path.startsWith("/api/wake_word_library?")) payload = { words: backend.words.map(({ dataset_size_bytes, ...word }) => word) };
     else if (path === "/api/wake_word_library") payload = { words: backend.words };
+    else if (path === "/api/wake_word_library/hey_tater" && options?.method === "DELETE") {
+      backend.words = []; backend.runs = []; backend.catalog = [];
+      backend.session = { ...backend.session, raw_phrase: null, safe_word: "" };
+      payload = { ok: true };
+    }
     else if (path.endsWith("/history")) payload = { runs: backend.runs };
     else if (path === "/api/trained_wake_words/catalog") payload = { wake_words: backend.catalog };
     else throw Error(`Unexpected API request: ${path}`);
@@ -56,13 +64,43 @@ async function setup(t) {
   }
   const store = await import(pathToFileURL(`${directory}/trainerStore.js`).href);
   t.after(async () => { store.disposeTrainer(); await rm(directory, { recursive: true, force: true }); delete globalThis.window; delete globalThis.document; });
-  await store.initializeTrainer(); await flush();
-  const source = env.streams[0]; source.open(); await flush();
+  let source;
+  if (!deferStartup) {
+    await store.initializeTrainer(); await flush();
+    source = env.streams[0]; source.open(); await flush();
+  }
   return { ...env, backend, calls, store, source };
 }
 
+test("startup opens the active run while other panels are still loading", async t => {
+  const { backend, store, calls, streams } = await setup(t, { deferStartup: true });
+  const { promise: panels, resolve: releasePanels } = Promise.withResolvers();
+  const delayed = new Set(["/api/samples", "/api/training_overview", "/api/wake_word_library?include_usage=false"]);
+  backend.delay = path => delayed.has(path) ? panels : undefined;
+  backend.session.training = backend.training = { running: true, safe_word: "hey_tater", exit_code: null, log_lines: [] };
+
+  const startup = store.initializeTrainer();
+  try {
+    await flush();
+    assert.equal(store.trainer.initialized, true);
+    assert.equal(store.trainer.activeView, "training");
+    assert.equal(store.trainer.session.safe_word, "hey_tater");
+    assert.equal(store.trainer.libraryLoaded, false);
+    assert.equal(streams.length, 1, "live training updates have started");
+    assert.ok(calls.some(call => call.path === "/api/wake_word_library?include_usage=false"));
+    assert.ok(!calls.some(call => call.path === "/api/wake_word_library"), "startup skips scanning dataset storage");
+  } finally {
+    releasePanels();
+  }
+  await startup;
+  await flush();
+  assert.equal(store.trainer.libraryLoaded, true);
+  assert.equal(store.trainer.modelHistory[0].run_id, "old");
+});
+
 test("satellite captures, recordings, saved versions and external training update without navigation", async t => {
   const { backend, store, source, calls } = await setup(t);
+  await store.refreshWakeWordLibrary(true);
   backend.training = { running: true, exit_code: null, log_lines: ["Training from another tab"], safe_word: "hey_tater", progress: { stage: "features", label: "Features", percent: 35 } };
   backend.samples.personal_count = 2;
   backend.captures.items.push({ saved_as: "sat.wav", capture_scope: "", review_wake_word: "" }); backend.captures.captured_count = 2;
@@ -205,4 +243,65 @@ test("Piper-only training does not require Pocket agreement or login", async t =
   await store.startTraining();
   assert.equal(calls.some(call => call.path.startsWith("/api/pocket/")), false);
   assert.equal(calls.some(call => call.path === "/api/train"), true);
+});
+
+
+test("training with no personal recordings starts without a confirmation", async t => {
+  const { backend, store, calls } = await setup(t);
+  assert.equal(backend.samples.personal_count, 0);
+  t.mock.method(window, "confirm", () => assert.fail("Personal recordings are optional"));
+  await store.startTraining();
+
+  const start = calls.find(call => call.path === "/api/train");
+  assert.ok(start);
+  assert.equal(JSON.parse(start.options.body).allow_no_personal, true);
+  assert.equal(store.trainer.training.running, true);
+});
+
+test("reject suggestions fill once, preserve edits, and keep drafts scoped to the wake phrase", async t => {
+  const { backend, calls, store } = await setup(t);
+  const { trainer, suggestRejectPhrases } = store;
+  await suggestRejectPhrases({ automatic: true });
+  assert.equal(trainer.generatedNegativePhrases, backend.rejectSuggestions.join("\n"));
+
+  trainer.generatedNegativePhrases = "Okay Waiter\nDay Tater";
+  await suggestRejectPhrases({ automatic: true });
+  assert.equal(trainer.generatedNegativePhrases, "Okay Waiter\nDay Tater");
+  assert.equal(calls.filter(call => call.path.startsWith("/api/reject_phrase_suggestions?")).length, 1);
+
+  await suggestRejectPhrases();
+  assert.equal(trainer.generatedNegativePhrases,
+    "Okay Waiter\nDay Tater\nray tater\nhey gator\nhey later\nhey tailor");
+  const firstDraft = trainer.generatedNegativePhrases;
+  trainer.session = { ...trainer.session, raw_phrase: "Hello Orbit" };
+  backend.rejectSuggestions = ["hello orchid"];
+  await suggestRejectPhrases({ automatic: true });
+  assert.equal(trainer.generatedNegativePhrases, "hello orchid");
+
+  trainer.session = { ...trainer.session, raw_phrase: "hey tater" };
+  await suggestRejectPhrases({ automatic: true });
+  assert.equal(trainer.generatedNegativePhrases, firstDraft);
+});
+
+
+test("deleting a saved wake word requires typing the exact phrase", async t => {
+  const { backend, store, calls } = await setup(t);
+  const word = backend.words[0];
+  store.trainer.selectedWord = word.safe_word;
+  store.trainer.activeView = "word";
+  window.prompt = () => "something else";
+  await store.deleteSavedWord(word);
+  assert.equal(calls.some(call => call.options?.method === "DELETE"), false);
+  assert.equal(store.trainer.selectedWord, word.safe_word);
+
+  window.prompt = () => word.phrase;
+  await store.deleteSavedWord(word);
+  const request = calls.find(call => call.options?.method === "DELETE");
+  assert.equal(request.path, "/api/wake_word_library/hey_tater");
+  assert.deepEqual(JSON.parse(request.options.body), { confirmation: word.phrase });
+  assert.deepEqual(store.trainer.wakeWordLibrary, []);
+  assert.deepEqual(store.trainer.modelHistory, []);
+  assert.equal(store.trainer.activeView, "firmware");
+  assert.equal(store.trainer.selectedWord, "");
+  assert.equal(store.trainer.session.safe_word, "");
 });

@@ -12,7 +12,11 @@ from urllib.parse import urljoin, urlsplit
 from fastapi.testclient import TestClient
 
 import trainer_server as trainer
-from wake_bundle import publish_micro_wake_word, publish_nano_wake_word, publish_open_wake_word, publish_wake_boundary
+from training_summary import build_training_summary
+from wake_bundle import (
+    publish_micro_wake_word, publish_nano_wake_word, publish_open_wake_word, publish_wake_boundary,
+    publish_wake_verifier,
+)
 from wake_word_library import record_run
 from wake_word_versions import artifact_path, publish_version, published_run_id, validate_version
 
@@ -44,7 +48,7 @@ class WakeWordVersionTests(unittest.TestCase):
             item.stop()
         self.temporary.cleanup()
 
-    def make_version(self, binary, completed_at, code=0, boundary=None):
+    def make_version(self, binary, completed_at, code=0, boundary=None, verifier=None):
         if code == 0:
             model = self.trained / "hey_tater.tflite"
             model.write_bytes(binary)
@@ -62,6 +66,18 @@ class WakeWordVersionTests(unittest.TestCase):
                     trained_dir=self.trained, safe_word="hey_tater", phrase="hey tater",
                     model_path=endpoint, metadata={"threshold": .93},
                 )
+            if verifier is not None:
+                profile = self.trained / "hey_tater.verifier.json"
+                profile.write_text(json.dumps({
+                    "type": "phone_path_verifier",
+                    "version": 1,
+                    "wake_word": "hey tater",
+                    "detector_sha256": hashlib.sha256(binary).hexdigest(),
+                    "acoustic_sha256": "a" * 64,
+                    "threshold": -1.6291,
+                    **verifier,
+                }))
+                publish_wake_verifier(trained_dir=self.trained, safe_word="hey_tater", model_path=profile)
         return record_run(
             self.data,
             trained_dir=self.trained,
@@ -89,6 +105,96 @@ class WakeWordVersionTests(unittest.TestCase):
             self.assertIn(self.first["run_id"], model_url)
             self.assertEqual(self.client.get(model_url).content, b"first-model")
             self.assertIn("immutable", response.headers["cache-control"])
+
+    def test_history_reports_held_out_verifier_results_from_each_version(self):
+        legacy = self.make_version(b"third-model", "2026-11-12T10:00:00+00:00", verifier={
+            "recommended_mode": "observe",
+            "validation": {"held_out": {
+                "genuine_wakes_kept": 145, "genuine_wakes": 151,
+                "false_wakes_blocked": 15, "false_wakes": 63,
+            }},
+        })
+        current = self.make_version(b"fourth-model", "2026-11-13T10:00:00+00:00", verifier={
+            "recommended_mode": "enforce",
+            "validation": {"room_noise": {
+                "held_out": {
+                    "genuine_wakes_kept": 97, "genuine_wakes": 100,
+                    "false_wakes_blocked": 25, "false_wakes": 40,
+                },
+                "false_block_target": .7,
+                "enforce_false_block_minimum": .3,
+                "genuine_recall_target": .90,
+                "calibration_status": "tradeoff",
+                "sound_alikes": {"held_out": {"balanced_block_rate": .625}},
+                "young_child_loud": {"held_out": {"genuine_wakes_kept": 0, "genuine_wakes": 0}},
+            }},
+        })
+        failed = self.make_version(b"unused-model", "2026-11-14T10:00:00+00:00", code=1)
+        rows = {row["run_id"]: row for row in self.history()}
+        older_report = rows[legacy["run_id"]]["wake_verifier"]
+        newer_report = rows[current["run_id"]]["wake_verifier"]
+        self.assertEqual(older_report["rating"], "Needs more evidence")
+        self.assertEqual(newer_report["rating"], "Good")
+        self.assertEqual({m["label"]: m["value"] for m in older_report["metrics"]}, {
+            "Genuine wakes kept": "145 of 151 (96.0%)",
+            "False wakes blocked": "15 of 63 (23.8%)",
+            "Verifier cutoff": "-1.629",
+        })
+        self.assertEqual({m["label"]: m["value"] for m in newer_report["metrics"]}, {
+            "Genuine wakes kept in room mixes": "97 of 100 (97.0%)",
+            "False wakes blocked in room mixes": "25 of 40 (62.5%)",
+            "Young-child wakes kept in loud room mixes": "No eligible clips",
+            "Sound-alike blocking across voices and rooms": "62.5%",
+            "Genuine-wake retention target": "90.0%",
+            "Room false-wake blocking goal": "70.0%",
+            "Verifier cutoff": "-1.629",
+        })
+        self.assertNotIn("enforce", json.dumps(newer_report).lower())
+        for run in (self.first, self.second, failed):
+            self.assertIsNone(rows[run["run_id"]]["wake_verifier"])
+
+        summary = build_training_summary(
+            data_dir=self.data, trained_dir=self.trained, safe_word="hey_tater", phrase="hey tater",
+            selected_models=["micro"], outcomes={"micro": 0},
+        )
+        self.assertEqual(summary["wake_verifier"], newer_report)
+        self.assertEqual([model["id"] for model in summary["models"]], ["micro"])
+
+        profile = artifact_path(self.data, "hey_tater", legacy["run_id"], "hey_tater.verifier.json")
+        profile.write_bytes(profile.read_bytes().replace(b"145", b"149"))
+        rows = {row["run_id"]: row for row in self.history()}
+        self.assertIsNone(rows[legacy["run_id"]]["wake_verifier"])
+        self.assertEqual(rows[current["run_id"]]["wake_verifier"], newer_report)
+
+    def test_verifier_results_show_quality_and_counts_without_operating_mode(self):
+        for number, (kept, blocked, expected) in enumerate(((106, 33, "Good"),
+                                                          (106, 32, "Needs attention"),
+                                                          (103, 33, "Needs attention")), start=1):
+            version = self.make_version(f"near-floor-{number}".encode(), f"2026-11-15T10:0{number}:00+00:00",
+                                        verifier={
+                "recommended_mode": "observe",
+                "validation": {
+                    "held_out": {"genuine_wakes": 213, "genuine_wakes_kept": 201,
+                                 "false_wakes": 219, "false_wakes_blocked": 73},
+                    "room_noise": {
+                        "held_out": {"genuine_wakes": 115, "genuine_wakes_kept": kept,
+                                     "false_wakes": 112, "false_wakes_blocked": blocked},
+                        "genuine_recall_target": .90,
+                        "enforce_false_block_minimum": .30,
+                        "enforcement_checks": {"independent_rooms": True, "calibration": True,
+                                               "held_out": False, "young_children": True},
+                    },
+                },
+            })
+            row = next(row for row in self.history() if row["run_id"] == version["run_id"])
+            report = row["wake_verifier"]
+            self.assertEqual(report["rating"], expected)
+            self.assertIn({"label": "False wakes blocked in room mixes",
+                           "value": f"{blocked} of 112 ({blocked / 112:.1%})"}, report["metrics"])
+            for name in ("observe", "enforce", "operating mode"):
+                self.assertNotIn(name, json.dumps(report).lower())
+            profile = artifact_path(self.data, "hey_tater", version["run_id"], "hey_tater.verifier.json")
+            self.assertEqual(json.loads(profile.read_text())["recommended_mode"], "observe")
 
     def test_selecting_an_older_version_preserves_datasets_and_other_snapshots(self):
         recordings = self.data / "personal_samples"
@@ -143,6 +249,29 @@ class WakeWordVersionTests(unittest.TestCase):
                     self.assertEqual(metadata["model_sha256"], hashlib.sha256(binary).hexdigest())
                     self.assertEqual(metadata["model_size_bytes"], len(binary))
                     self.assertEqual(self.client.get(urljoin(str(response.url), name)).content, binary)
+
+    def test_published_bundle_serves_exact_detector_boundary_and_verifier_bytes(self):
+        version = self.make_version(
+            b"detector", "2026-11-14T12:00:00+00:00", boundary=b"boundary",
+            verifier={"recommended_mode": "enforce"},
+        )
+        response = self.client.get("/api/trained_wake_words/hey_tater.wake-bundle.json")
+        self.assertEqual(response.status_code, 200, response.text)
+        bundle = response.json()
+        for key in ("micro_wake_word", "wake_boundary", "wake_verifier"):
+            with self.subTest(key=key):
+                metadata = bundle[key]
+                name = metadata["model"]
+                model = self.client.get(urljoin(str(response.url), name))
+                self.assertEqual(model.status_code, 200, model.text)
+                self.assertEqual(model.content, artifact_path(
+                    self.data, "hey_tater", version["run_id"], name,
+                ).read_bytes())
+                self.assertEqual(len(model.content), metadata["model_size_bytes"])
+                self.assertEqual(hashlib.sha256(model.content).hexdigest(), metadata["model_sha256"])
+                if key == "wake_verifier":
+                    self.assertEqual(model.headers["content-type"], "application/json")
+                    self.assertEqual(model.json()["detector_sha256"], bundle["micro_wake_word"]["model_sha256"])
 
     def test_redirect_pins_detector_and_boundary_during_a_new_publication(self):
         first = self.make_version(b"old-detector", "2026-11-12T10:00:00+00:00", boundary=b"old-boundary")
@@ -246,6 +375,93 @@ class WakeWordVersionTests(unittest.TestCase):
         response = self.client.post(f'/api/wake_word_library/hey_tater/runs/{failed["run_id"]}/publish')
         self.assertEqual(response.status_code, 400)
         self.assertEqual((self.trained / "hey_tater.tflite").read_bytes(), b"second-model")
+
+    def test_delete_word_requires_confirmation_and_clears_active_session_and_schedule(self):
+        route = "/api/wake_word_library/hey_tater"
+        archive = self.data / "wake_word_library" / "words" / "hey_tater"
+        active_marker = self.data / "wake_word_library" / "active_word.json"
+        active_marker.write_text('{"safe_word":"hey_tater"}', encoding="utf-8")
+        workspace = self.data / "personal_samples"
+        workspace.mkdir()
+        (workspace / "test.wav").write_bytes(b"recording")
+        other = self.trained / "hey_tater_other.tflite"
+        other.write_bytes(b"other")
+        with patch.object(trainer, "COMMUNITY_TRAINING_LOCK", self.data / "training.lock"), \
+                patch.object(trainer, "AUTO_TRAIN_CONFIG_FILE", self.data / "auto-config.json"), \
+                patch.object(trainer, "AUTO_TRAIN_STATE_FILE", self.data / "auto-state.json"), \
+                patch.dict(trainer.AUTO_TRAIN_CONFIG, {"enabled": True, "wake_phrase": "hey tater"}), \
+                patch.dict(trainer.AUTO_TRAIN_STATE), patch.dict(trainer.AUTO_TRAIN_RUNTIME), \
+                patch.dict(trainer.STATE, {"safe_word": "hey_tater", "raw_phrase": "hey tater",
+                                           "training": {"running": False, "safe_word": "hey_tater"}}):
+            response = self.client.request("DELETE", route, json={"confirmation": "wrong"})
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertTrue(archive.exists())
+            trainer.STATE["training"]["running"] = True
+            response = self.client.request("DELETE", route, json={"confirmation": "hey tater"})
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertTrue(archive.exists())
+            trainer.STATE["training"]["running"] = False
+            response = self.client.request("DELETE", route, json={"confirmation": "hey tater"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIsNone(trainer.STATE["safe_word"])
+            self.assertFalse(trainer.AUTO_TRAIN_CONFIG["enabled"])
+            self.assertEqual(trainer.AUTO_TRAIN_CONFIG["wake_phrase"], "")
+        self.assertFalse(workspace.exists())
+        self.assertFalse(active_marker.exists())
+        self.assertFalse(archive.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(self.client.get("/api/wake_word_library").json()["words"], [])
+        self.assertEqual(self.client.get(f"{route}/runs/{self.first['run_id']}/artifacts/hey_tater.tflite").status_code, 404)
+
+    def test_delete_stopped_run_preserves_recordings_and_current_publication(self):
+        stopped = self.make_version(b"unused", "2026-11-12T10:00:00+00:00", code=-15)
+        recordings = self.data / "personal_samples"
+        recordings.mkdir()
+        sample = recordings / "sample.wav"
+        sample.write_bytes(b"personal-recording")
+        route = f'/api/wake_word_library/hey_tater/runs/{stopped["run_id"]}'
+        snapshot = self.data / "wake_word_library" / "words" / "hey_tater" / "runs" / stopped["run_id"]
+        self.assertTrue(snapshot.is_dir())
+
+        response = self.client.delete(route)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["files_removed"])
+        self.assertFalse(snapshot.exists())
+        self.assertEqual(self.client.get(f"{route}/artifacts/hey_tater.tflite").status_code, 404)
+        self.assertEqual(sample.read_bytes(), b"personal-recording")
+        self.assertEqual([row["run_id"] for row in self.history()], [self.second["run_id"], self.first["run_id"]])
+        stable = self.client.get("/api/trained_wake_words/hey_tater.esphome.json")
+        self.assertEqual(self.client.get(urljoin(str(stable.url), stable.json()["model"])).content, b"second-model")
+
+    def test_delete_old_successful_version_preserves_version_numbers_and_ids(self):
+        self.assertEqual(self.client.delete(f'/api/wake_word_library/hey_tater/runs/{self.first["run_id"]}').status_code, 200)
+        self.assertEqual([row["version"] for row in self.history()], [2])
+        future = self.make_version(b"next-model", "2026-11-12T10:00:00+00:00")
+        self.assertEqual([row["version"] for row in self.history()], [3, 2])
+        self.assertEqual(self.history()[0]["run_id"], future["run_id"])
+        reused_stamp = self.make_version(b"unused", self.first["completed_at"], code=-15)
+        self.assertNotEqual(reused_stamp["run_id"], self.first["run_id"])
+        self.assertEqual(self.client.get(f'/api/wake_word_library/hey_tater/runs/{self.first["run_id"]}/artifacts/hey_tater.tflite').status_code, 404)
+
+    def test_delete_rejects_current_running_and_missing_versions(self):
+        base = "/api/wake_word_library/hey_tater/runs"
+        response = self.client.delete(f'{base}/{self.second["run_id"]}')
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("current", response.json()["error"])
+        self.assertEqual(self.client.delete(f"{base}/missing").status_code, 404)
+        trainer.STATE["training"]["running"] = True
+        response = self.client.delete(f'{base}/{self.first["run_id"]}')
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("training", response.json()["error"])
+        self.assertEqual([row["version"] for row in self.history()], [2, 1])
+
+    def test_delete_will_not_follow_a_run_directory_symlink(self):
+        root = self.data / "wake_word_library" / "words" / "hey_tater" / "runs"
+        alias = root / "alias"
+        alias.symlink_to(root / self.second["run_id"], target_is_directory=True)
+        response = self.client.delete("/api/wake_word_library/hey_tater/runs/alias")
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(artifact_path(self.data, "hey_tater", self.second["run_id"], "hey_tater.tflite").read_bytes(), b"second-model")
 
     def test_missing_or_corrupted_models_are_rejected_before_any_file_changes(self):
         snapshot = artifact_path(self.data, "hey_tater", self.first["run_id"], "hey_tater.tflite")

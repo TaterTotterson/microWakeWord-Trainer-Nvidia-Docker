@@ -11,7 +11,7 @@ import tempfile
 from datetime import datetime, timezone
 
 REPOSITORY = "TaterTotterson/Tater-Wake-Words"
-CATALOG = "microWakeWordsV10"
+CATALOG = "microWakeWordsV11"
 COMMUNITY_TTS_MODE = "hybrid"
 SUFFIXES = (".wake-bundle.json", ".esphome.json", ".tflite", ".oww.onnx",
             ".nww.cnn.onnx", ".nww.gru.onnx", ".boundary.tflite")

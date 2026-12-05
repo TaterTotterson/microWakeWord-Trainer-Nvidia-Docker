@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from datetime import datetime, timezone
@@ -59,6 +60,181 @@ def _metric(label: str, value: str) -> dict[str, str]:
 
 def _percent(value: float) -> str:
     return f"{value * 100:.1f}%"
+
+
+def _verifier_count_metric(
+    stats: Any, label: str, count_key: str, total_key: str,
+) -> dict[str, str] | None:
+    if not isinstance(stats, Mapping):
+        return None
+    count, total = stats.get(count_key), stats.get(total_key)
+    if type(count) is not int or type(total) is not int or not 0 <= count <= total:
+        return None
+    value = f"{count} of {total} ({_percent(count / total)})" if total else "No eligible clips"
+    return _metric(label, value)
+
+
+def _verifier_holdout_counts(stats: Any) -> tuple[int, int, int, int] | None:
+    if not isinstance(stats, Mapping):
+        return None
+    kept = stats.get("genuine_wakes_kept")
+    genuine = stats.get("genuine_wakes")
+    blocked = stats.get("false_wakes_blocked")
+    false = stats.get("false_wakes")
+    if not all(type(value) is int for value in (kept, genuine, blocked, false)):
+        return None
+    # Use the same sample minimums as the verifier's mode recommendation.
+    if genuine < 20 or false < 12 or not (0 <= kept <= genuine and 0 <= blocked <= false):
+        return None
+    return kept, genuine, blocked, false
+
+
+def _verifier_rating(mode: str, validation: Mapping[str, Any], room: Mapping[str, Any]) -> tuple[str, str]:
+    if mode == "enforce":
+        return "Good", "success"
+
+    checks = room.get("enforcement_checks")
+    recall = _number(room.get("genuine_recall_target"))
+    minimum_blocking = _number(room.get("enforce_false_block_minimum"))
+    overall = _verifier_holdout_counts(validation.get("held_out"))
+    mixed = _verifier_holdout_counts(room.get("held_out"))
+    if (not isinstance(checks, Mapping) or checks.get("independent_rooms") is not True
+            or room.get("calibration_status") == "insufficient_evidence"
+            or recall is None or not 0 < recall <= 1
+            or minimum_blocking is None or not 0 < minimum_blocking <= 1
+            or overall is None or mixed is None):
+        return "Needs more evidence", "neutral"
+
+    kept, genuine, blocked, false = overall
+    room_kept, room_genuine, room_blocked, room_false = mixed
+    # A one-clip miss on room blocking can still be Good when the other
+    # measured quality checks pass. The bundle's mode keeps its exact floor.
+    if (checks.get("calibration") is True and checks.get("young_children") is True
+            and kept / genuine >= recall and blocked / false >= minimum_blocking
+            and room_kept / room_genuine >= recall
+            and room_blocked + 1 == math.ceil(room_false * minimum_blocking)):
+        return "Good", "success"
+    return "Needs attention", "warning"
+
+
+def build_verifier_summary(
+    artifact_dir: Path, safe_word: str, bundle: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Read the quality report from the verifier that ships with this bundle."""
+    filename = f"{safe_word}.verifier.json"
+    if Path(filename).name != filename:
+        return None
+    if bundle is None:
+        bundle = _read_json(artifact_dir / f"{safe_word}.wake-bundle.json")
+    descriptor = bundle.get("wake_verifier")
+    detector = bundle.get("micro_wake_word")
+    if (not isinstance(descriptor, Mapping) or descriptor.get("model") != filename
+            or not isinstance(detector, Mapping) or not detector.get("model_sha256")):
+        return None
+
+    path = artifact_dir / filename
+    if path.is_symlink() or not path.is_file():
+        return None
+    limit = 32 * 1024
+    try:
+        with path.open("rb") as handle:
+            contents = handle.read(limit + 1)
+        if (not 0 < len(contents) <= limit or len(contents) != descriptor.get("model_size_bytes")
+                or hashlib.sha256(contents).hexdigest() != descriptor.get("model_sha256")):
+            return None
+        profile = json.loads(contents)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if (not isinstance(profile, dict) or profile.get("type") != "phone_path_verifier"
+            or profile.get("version") != 1
+            or profile.get("detector_sha256") != descriptor.get("detector_sha256")
+            or profile.get("detector_sha256") != detector["model_sha256"]):
+        return None
+
+    mode = profile.get("recommended_mode")
+    if mode not in ("observe", "enforce") or mode != descriptor.get("recommended_mode"):
+        return None
+
+    validation = profile.get("validation")
+    validation = validation if isinstance(validation, dict) else {}
+    room = validation.get("room_noise")
+    room = room if isinstance(room, dict) else {}
+    child = room.get("young_child_loud")
+    child = child if isinstance(child, dict) else {}
+
+    holdout_metrics = [
+        _verifier_count_metric(validation.get("held_out"), "Genuine wakes kept",
+                               "genuine_wakes_kept", "genuine_wakes"),
+        _verifier_count_metric(validation.get("held_out"), "False wakes blocked",
+                               "false_wakes_blocked", "false_wakes"),
+        _verifier_count_metric(room.get("held_out"), "Genuine wakes kept in room mixes",
+                               "genuine_wakes_kept", "genuine_wakes"),
+        _verifier_count_metric(room.get("held_out"), "False wakes blocked in room mixes",
+                               "false_wakes_blocked", "false_wakes"),
+        _verifier_count_metric(child.get("held_out"), "Young-child wakes kept in loud room mixes",
+                               "genuine_wakes_kept", "genuine_wakes"),
+    ]
+    metrics = [metric for metric in holdout_metrics if metric is not None]
+    message = "Scores from held-out audio that the Trainer used to evaluate this verifier."
+    if not metrics:
+        message = "This profile has no saved held-out scores."
+    rating, tone = _verifier_rating(mode, validation, room)
+    checks = room.get("enforcement_checks")
+    if room.get("calibration_status") == "insufficient_evidence":
+        message += " Calibration had too few eligible wakes to assess both targets."
+    elif rating == "Needs attention" and room.get("calibration_status") == "tradeoff":
+        message += " Room false-wake blocking fell short of the calibration goal."
+    if isinstance(checks, Mapping) and checks.get("young_children") is False:
+        message += " Young-child wake retention in loud rooms fell below the target."
+    fit_wakes, fit_false = room.get("fitting_genuine_wakes"), room.get("fitting_false_wakes")
+    if type(fit_wakes) is int and type(fit_false) is int and min(fit_wakes, fit_false) >= 0:
+        metrics.append(_metric("Room clips used for fitting", f"{fit_wakes:,} genuine · {fit_false:,} false triggers"))
+    if room.get("pronunciation_source") == "rhasspy_kaldi":
+        metrics.append(_metric("Pronunciations", "Rhasspy Kaldi lexicon"))
+    verified_background = room.get("verified_background")
+    if isinstance(verified_background, Mapping):
+        holdout = verified_background.get("test")
+        if isinstance(holdout, Mapping) and (_number(holdout.get("scanned_seconds")) or 0) > 0:
+            if holdout.get("qa_candidates") and holdout.get("qa_reviewed") == 0:
+                metrics.append(_metric("Continuous-background holdout", "Transcript review unavailable"))
+            elif holdout.get("false_wakes") == 0:
+                metrics.append(_metric("Continuous-background holdout", "No verified false triggers"))
+            else:
+                metric = _verifier_count_metric(holdout, "Verified continuous-background false wakes blocked",
+                                                "false_wakes_blocked", "false_wakes")
+                if metric is not None:
+                    metrics.append(metric)
+    else:
+        background = room.get("background_only")
+        if isinstance(background, Mapping):
+            metric = _verifier_count_metric(background.get("test"), "Background-only triggers blocked",
+                                            "false_wakes_blocked", "false_wakes")
+            if metric is not None:
+                metrics.append(metric)
+    sound_alikes = room.get("sound_alikes")
+    if isinstance(sound_alikes, Mapping) and isinstance(sound_alikes.get("held_out"), Mapping):
+        mean_block_rate = _number(sound_alikes["held_out"].get("balanced_block_rate"))
+        if mean_block_rate is not None and 0 <= mean_block_rate <= 1:
+            metrics.append(_metric("Sound-alike blocking across voices and rooms", _percent(mean_block_rate)))
+    recall_target = _number(room.get("genuine_recall_target"))
+    if recall_target is not None and 0 <= recall_target <= 1:
+        metrics.append(_metric("Genuine-wake retention target", _percent(recall_target)))
+    target = _number(room.get("false_block_target"))
+    if target is not None and 0 <= target <= 1:
+        metrics.append(_metric("Room false-wake blocking goal", _percent(target)))
+    cutoff = _number(profile.get("threshold"))
+    if cutoff is not None:
+        metrics.append(_metric("Verifier cutoff", f"{cutoff:.3f}"))
+
+    return {
+        "id": "wake_verifier",
+        "label": "On-device wake verifier",
+        "status": "passed",
+        "rating": rating,
+        "tone": tone,
+        "metrics": metrics,
+        "message": message,
+    }
 
 
 def _successful_model(
@@ -289,7 +465,7 @@ def build_training_summary(
         message = f"{published} of {len(models)} selected model{'s' if len(models) != 1 else ''} published with passing quality results."
     else:
         message = "No model result was produced."
-    return {
+    summary = {
         "wake_word": phrase or safe_word.replace("_", " "),
         "safe_word": safe_word,
         "completed_at": datetime.now(timezone.utc).isoformat(),
@@ -298,6 +474,11 @@ def build_training_summary(
         "message": message,
         "models": models,
     }
+    if outcomes.get("micro") == 0:
+        verifier = build_verifier_summary(Path(trained_dir), safe_word)
+        if verifier is not None:
+            summary["wake_verifier"] = verifier
+    return summary
 
 
 def training_summary_log_lines(summary: Mapping[str, Any]) -> list[str]:

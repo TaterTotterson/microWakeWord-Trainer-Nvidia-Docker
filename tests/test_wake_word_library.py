@@ -3,10 +3,92 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wake_word_library import activate_word, list_words, record_run, word_history
+from wake_word_library import active_word, activate_word, delete_word, list_words, record_run, save_profile, word_history
 
 
 class WakeWordLibraryTests(unittest.TestCase):
+    def test_delete_word_removes_owned_files_and_preserves_other_workspaces(self):
+        for is_active in (True, False):
+            with self.subTest(is_active=is_active), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                published = root / "trained_wake_words"
+                word = root / "wake_word_library/words/test"
+                keep = root / "wake_word_library/words/test_again"
+                data_paths = ("personal_samples", "negative_samples", "captured_audio", "trim_history", "work")
+
+                def write(relative, content=b"data"):
+                    path = root / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(content)
+                    return path
+
+                for key, phrase in (("test", "Test"), ("test_again", "Test Again")):
+                    save_profile(root, safe_word=key, phrase=phrase, language="en", english_accent="mixed", tts_mode="hybrid")
+                owner, phrase = ("test", "Test") if is_active else ("test_again", "Test Again")
+                activate_word(root, safe_word=owner, phrase=phrase, language="en", english_accent="mixed",
+                              tts_mode="hybrid", workspace_paths=data_paths)
+                target = root if is_active else word / "assets"
+                retained = keep / "assets" if is_active else root
+
+                for name in data_paths:
+                    write((target / name / "example.wav").relative_to(root))
+                    write((retained / name / "example.wav").relative_to(root), b"keep")
+                removed = [
+                    write("trained_wake_words/test.wake-bundle.json", b'{"wake_word":"Test"}'),
+                    write("trained_wake_words/test.verifier.json"),
+                    write("trained_wake_words/test.tflite"),
+                    write("wake_word_library/words/test/runs/v1/artifacts/test.tflite"),
+                    write("wake_word_library/words/test/deleted_runs/v0/snapshot/artifacts/test.tflite"),
+                    write("output/2026-12-04-20-45-00-test-100-200/logs/training.log"),
+                    write("output/completed/test.tflite"),
+                    write("output/completed/test.json"),
+                    write("openwakeword/output/test/model.onnx"),
+                    write("nanowakeword/publish-staging/test/cnn/test.onnx"),
+                    write("verifier_generated_negatives/seed/.generation_manifest.json",
+                          b'{"signature":{"target_phrase":"Test"}}'),
+                ]
+                protected = [
+                    write("trained_wake_words/test_again.tflite", b"keep"),
+                    write("output/2026-12-04-20-45-00-test_again-100-200/logs/training.log", b"keep"),
+                    write("unassigned_captured_audio/unknown.wav", b"keep"),
+                    write("audioset_16k/shared.wav", b"keep"),
+                    write("verifier_generated_negatives/english_continuations/.generation_manifest.json",
+                          b'{"signature":{"target_phrase":""}}'),
+                ]
+                with self.assertRaisesRegex(ValueError, "exact wake phrase"):
+                    delete_word(root, trained_dir=published, safe_word="test", confirmation="wrong", workspace_paths=data_paths)
+                self.assertTrue(all(path.exists() for path in removed))
+
+                self.assertEqual(delete_word(root, trained_dir=published, safe_word="test", confirmation="Test",
+                                             workspace_paths=data_paths), is_active)
+                self.assertFalse(word.exists())
+                self.assertTrue(all(not path.exists() for path in removed))
+                self.assertTrue(all(path.exists() for path in protected))
+                self.assertTrue(all((retained / name / "example.wav").read_bytes() == b"keep" for name in data_paths))
+                self.assertEqual(active_word(root), "" if is_active else "test_again")
+                self.assertEqual([row["safe_word"] for row in list_words(root, trained_dir=published,
+                                                                          workspace_paths=data_paths)], ["test_again"])
+
+    def test_delete_word_rejects_symlinked_parent_before_touching_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            root = base / "data"
+            outside = base / "unrelated"
+            (outside / "test").mkdir(parents=True)
+            protected = outside / "test" / "sample.wav"
+            protected.write_bytes(b"outside")
+            save_profile(root, safe_word="test", phrase="Test", language="en", english_accent="mixed", tts_mode="hybrid")
+            published = root / "trained_wake_words"
+            published.mkdir()
+            artifact = published / "test.tflite"
+            artifact.write_bytes(b"model")
+            (root / "openwakeword").mkdir()
+            (root / "openwakeword/output").symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "symlinked parent"):
+                delete_word(root, trained_dir=published, safe_word="test", confirmation="Test", workspace_paths=())
+            self.assertEqual(protected.read_bytes(), b"outside")
+            self.assertTrue(artifact.exists())
+
     def test_saved_word_activation_replaces_empty_working_scaffolding(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             data = Path(temporary)

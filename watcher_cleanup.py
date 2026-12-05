@@ -111,21 +111,27 @@ class PublishedCatalog:
         return subprocess.check_output(["git", "-C", str(self.repo), *args], stderr=subprocess.PIPE)
 
     def verify(self, word: str) -> None:
-        """Require all seven local files to match a validated remote snapshot."""
+        """Require the local package to match a validated remote snapshot."""
         checked_word(word)
         with tempfile.TemporaryDirectory(prefix="mww-published-check-") as temporary:
             staging = Path(temporary).resolve()
             self.validator.REPO_ROOT = staging
-            for suffix in PACKAGE_SUFFIXES:
+            relative_bundle = self.catalog_dir / f"{word}.wake-bundle.json"
+            bundle = staging / relative_bundle
+            published_bundle = self.git("show", f"{self.commit}:{relative_bundle}")
+            suffixes = PACKAGE_SUFFIXES
+            if "wake_verifier" in json.loads(published_bundle):
+                suffixes = (*suffixes, ".verifier.json")
+            for suffix in suffixes:
                 relative = self.catalog_dir / f"{word}{suffix}"
-                published = self.git("show", f"{self.commit}:{relative}")
+                published = (published_bundle if relative == relative_bundle
+                             else self.git("show", f"{self.commit}:{relative}"))
                 local = self.repo / relative
                 if local.is_symlink() or local.read_bytes() != published:
                     raise ValueError(f"Local package for {word} differs from GitHub; keeping its workspace")
                 target = staging / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(published)
-            bundle = staging / self.catalog_dir / f"{word}.wake-bundle.json"
             if not self.validator.bundle_model_fields(bundle):
                 raise ValueError(f"Published package for {word} failed validation; keeping its workspace")
 
@@ -286,7 +292,7 @@ def main() -> int:
     parser.add_argument("--support-dir", type=Path, required=True)
     parser.add_argument("--word")
     parser.add_argument("--repo", type=Path)
-    parser.add_argument("--catalog-dir", default="microWakeWordsV10")
+    parser.add_argument("--catalog-dir", default="microWakeWordsV11")
     parser.add_argument("--branch", default="main")
     parser.add_argument("--reports-dir", type=Path)
     parser.add_argument("--issues", type=Path)

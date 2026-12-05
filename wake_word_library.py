@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 
-from wake_word_versions import mark_published, published_run_id
+from wake_word_versions import deleted_runs_directory, mark_published, published_run_id
 
 
 LIBRARY_SCHEMA_VERSION = 1
@@ -300,6 +300,110 @@ def word_history(data_dir: Path, safe_word: str) -> list[dict[str, Any]]:
     return _history(Path(data_dir).resolve(), safe_word)
 
 
+def delete_word(
+    data_dir: Path,
+    *,
+    trained_dir: Path,
+    safe_word: str,
+    confirmation: str,
+    workspace_paths: Sequence[str],
+    legacy_trained_dir: Path | None = None,
+) -> bool:
+    """Remove all files owned by a confirmed word. Return whether it owned the workspace."""
+    if _safe_name(safe_word) != safe_word:
+        raise ValueError("Invalid wake-word id.")
+    root = Path(data_dir).resolve()
+    trained = Path(trained_dir).resolve()
+    word = _profile_path(root, safe_word).parent
+    if word.resolve() != word:
+        raise ValueError("The saved word has a symlinked folder.")
+    marker = _active_path(root)
+    if marker.parent.resolve() != marker.parent:
+        raise ValueError("The wake-word library has a symlinked folder.")
+
+    owner = active_word(root)
+    legacy_profile = _legacy_workspace_profile(root) if not owner else {}
+    owns_workspace = safe_word == (owner or legacy_profile.get("safe_word"))
+    manifest = trained / f"{safe_word}.wake-bundle.json"
+    profile = _read_json(word / "profile.json")
+    bundle = _read_json(manifest)
+    if not profile and not manifest.is_file() and not owns_workspace:
+        raise FileNotFoundError("Saved wake word not found.")
+    phrase = str(profile.get("phrase") or bundle.get("wake_word")
+                 or (legacy_profile.get("phrase") if owns_workspace else "")
+                 or safe_word.replace("_", " "))
+    if confirmation != phrase:
+        raise ValueError("Enter the exact wake phrase to confirm deletion.")
+
+    paths: dict[Path, None] = {}
+
+    def add(path: Path, base: Path = root) -> None:
+        if not _path_exists(path):
+            return
+        if not path.is_relative_to(base) or path == base or path.parent.resolve() != path.parent:
+            raise ValueError(f"Deletion path has a symlinked parent or is outside the data folder: {path.name}")
+        paths[path] = None
+
+    # Docker synchronizes finished training archives into the live catalog.
+    # Delete those sources first so refreshing the catalog cannot import them again.
+    output = root / "output"
+    if output.is_dir() and not output.is_symlink():
+        archive_pattern = re.compile(rf"\d{{4}}(?:-\d{{2}}){{5}}-{re.escape(safe_word)}-\d+-\d+")
+        archives = [entry for entry in output.iterdir() if archive_pattern.fullmatch(entry.name)]
+        for entry in archives:
+            add(entry)
+        for artifact in output.rglob(f"{safe_word}.*"):
+            if not artifact.is_dir() and not any(artifact.is_relative_to(entry) for entry in archives):
+                add(artifact)
+
+    for directory in (root, legacy_trained_dir):
+        if directory is None:
+            continue
+        directory = Path(directory).resolve()
+        if (directory / f"{safe_word}.tflite").is_file() and (directory / f"{safe_word}.json").is_file():
+            for artifact in directory.glob(f"{safe_word}.*"):
+                if artifact.is_file() or artifact.is_symlink():
+                    add(artifact, directory)
+
+    for artifact in trained.glob(f"{safe_word}.*"):
+        if artifact.is_file() or artifact.is_symlink():
+            add(artifact, trained)
+
+    for relative in (
+        "openwakeword/output",
+        "openwakeword/publish-staging",
+        "nanowakeword/output/cnn",
+        "nanowakeword/output/gru",
+        "nanowakeword/output/dnn",
+        "nanowakeword/publish-staging",
+    ):
+        add(root / relative / safe_word)
+
+    verifier_cache = root / "verifier_generated_negatives"
+    if verifier_cache.is_dir() and not verifier_cache.is_symlink():
+        for entry in verifier_cache.iterdir():
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            signature = _read_json(entry / ".generation_manifest.json").get("signature")
+            if isinstance(signature, dict):
+                target = signature.get("target_phrase")
+                if isinstance(target, str) and target.strip() and _safe_name(target) == safe_word:
+                    add(entry)
+
+    if owns_workspace:
+        for relative in workspace_paths:
+            add(root / relative)
+        add(marker)
+    # Keep the identity available for a retry if removing earlier files fails.
+    add(word)
+    for path in paths:
+        if path.is_symlink() or not path.is_dir():
+            path.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(path)
+    return owns_workspace
+
+
 def record_run(data_dir: Path, *, trained_dir: Path, summary: Mapping[str, Any], selected_models: Sequence[str], outcomes: Mapping[str, int | None], run_kind: str = "full") -> dict[str, Any]:
     safe_word = str(summary.get("safe_word") or "").strip()
     if not safe_word:
@@ -308,8 +412,9 @@ def record_run(data_dir: Path, *, trained_dir: Path, summary: Mapping[str, Any],
     stamp = completed_at.replace(":", "").replace("-", "").replace("+", "_").replace(".", "_")
     run_id = f"{stamp}-{run_kind}"
     run_dir = _library_root(data_dir) / "words" / safe_word / "runs" / run_id
+    deleted_runs = deleted_runs_directory(data_dir, safe_word)
     suffix = 2
-    while run_dir.exists():
+    while run_dir.exists() or (deleted_runs / run_dir.name).exists():
         run_dir = run_dir.with_name(f"{run_id}-{suffix}")
         suffix += 1
     artifacts_dir = run_dir / "artifacts"

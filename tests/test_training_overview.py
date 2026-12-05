@@ -32,7 +32,7 @@ class TrainingOverviewTests(unittest.TestCase):
         self.assertEqual(first["speech"]["accepted"], 2)
         self.assertEqual(first["speech"]["target"], 10)
         self.assertEqual(first["speech"]["percent"], 20)
-        self.assertEqual([s["status"] for s in first["stages"]], ["complete", "running"] + ["pending"] * 5)
+        self.assertEqual([s["status"] for s in first["stages"]], ["complete", "running"] + ["pending"] * 6)
         self.assertEqual(self.snapshot(log_lines=[]), first)
 
     def test_completed_speech_remains_counted_after_staging_is_removed(self):
@@ -56,7 +56,7 @@ class TrainingOverviewTests(unittest.TestCase):
         self.log += "🏋️ Starting model training and TFLite export…\n"
         result = self.snapshot(running=False, exit_code=1)
         self.assertEqual(result["current_stage"], "detector")
-        self.assertEqual([s["status"] for s in result["stages"]], ["complete"] * 3 + ["failed"] + ["pending"] * 3)
+        self.assertEqual([s["status"] for s in result["stages"]], ["complete"] * 3 + ["failed"] + ["pending"] * 4)
 
     def test_companion_retry_skips_unrequested_speech_and_feature_work(self):
         self.log = "→ Retrying openWakeWord only; preserving completed MicroWakeWord\n===== openWakeWord second-stage model =====\n"
@@ -110,6 +110,37 @@ class TrainingOverviewTests(unittest.TestCase):
         self.log += "===== openWakeWord second-stage model =====\n"
         result = self.snapshot(selected_models=["micro", "open"], progress={"stage": "tts", "label": "Generating hard-negative speech"})
         self.assertEqual(result["current_stage"], "open")
+
+    def test_english_verifier_is_listed_after_calibration_and_before_companions(self):
+        result = self.snapshot(selected_models=["micro", "open"], language="en-US")
+        keys = [stage["stage"] for stage in result["stages"]]
+        self.assertEqual(keys[keys.index("calibration"):], ["calibration", "verifier", "open", "results"])
+        self.assertEqual(result["stages"][keys.index("verifier")]["status"], "pending")
+
+    def test_verifier_is_absent_for_non_english_training_and_boundary_runs(self):
+        self.log += "→ Language: de\n"
+        self.assertNotIn("verifier", [stage["stage"] for stage in self.snapshot()["stages"]])
+        self.assertNotIn("verifier", [stage["stage"] for stage in self.snapshot(selected_models=["boundary"], language="en")["stages"]])
+
+    def test_verifier_tts_and_replay_do_not_reset_the_pipeline(self):
+        self.log += "📦 Packaging final model artifacts…\nTraining on-device wake verifier\n"
+        self.log += "🎭 Generating hard-negative TTS for: hey tailor\n"
+        self.log += "Room verifier replay: 75/300 sources\n"
+        result = self.snapshot(progress={"stage": "tts", "label": "Generating sound-alikes"})
+        self.assertEqual(result["current_stage"], "verifier")
+        self.assertEqual(result["speech"]["target"], 10)
+
+    def test_live_verifier_progress_can_advance_without_a_log_banner(self):
+        result = self.snapshot(progress={"stage": "verifier", "label": "Replaying wake candidates"})
+        self.assertEqual(result["current_stage"], "verifier")
+
+    def test_failed_optional_verifier_is_visible_after_the_detector_was_saved(self):
+        self.log += "Training on-device wake verifier\n⚠️ On-device verifier was not published. The trained wake detector is available.\n"
+        result = self.snapshot(running=False, exit_code=0)
+        statuses = {stage["stage"]: stage["status"] for stage in result["stages"]}
+        self.assertEqual(statuses["detector"], "complete")
+        self.assertEqual(statuses["verifier"], "failed")
+        self.assertEqual(result["remaining"], 0)
 
     def test_reader_bounds_scans_and_new_run_bypasses_cache(self):
         reader = OverviewReader()

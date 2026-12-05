@@ -16,6 +16,7 @@ PHASES = {
     "detector": ("Train and refine MicroWakeWord", "Train the detector and reduce false wakes"),
     "boundary": ("Train wake boundary", "Learn where the wake phrase ends"),
     "calibration": ("Calibrate and export", "Choose detector settings and export models"),
+    "verifier": ("Train on-device wake verifier", "Fit and validate the phrase verifier"),
     "open": ("Train openWakeWord", "Train and validate the companion detector"),
     "nano_cnn": ("Train NanoWakeWord CNN", "Train and validate the CNN detector"),
     "nano_gru": ("Train NanoWakeWord GRU", "Train and validate the GRU detector"),
@@ -64,6 +65,9 @@ def phase_for_line(line: str) -> str | None:
         return "open"
     if "training finished (exit_code=0)" in value:
         return "results"
+    if value.startswith(("training on-device wake verifier", "room verifier replay:",
+                         "room verifier ready", "room verifier unavailable:")):
+        return "verifier"
     if any(word in value for word in ("calibrating", "packaging final model", "packaging boundary")):
         return "calibration"
     if "training dedicated wake-end boundary" in value or "wrote endpoint training config" in value:
@@ -111,6 +115,10 @@ def build_overview(data_dir: Path, state: dict, *, log_text: str | None = None) 
         if "micro" in models:
             plan += ["detector"]
         plan += ["boundary", "calibration"]
+        languages = re.findall(r"(?im)^\s*(?:→\s*)?Language:\s*([^\s]+)", text)
+        language = str(state.get("language") or (languages[-1] if languages else "en"))
+        if "micro" in models and language.casefold().replace("_", "-").split("-")[0] == "en":
+            plan.append("verifier")
     plan += [key for key in ("open", "nano_cnn", "nano_gru") if key in models]
     plan += ["results"]
     current = "setup"
@@ -125,6 +133,7 @@ def build_overview(data_dir: Path, state: dict, *, log_text: str | None = None) 
     progress = state.get("progress") or {}
     explicit = {"starting": "setup", "tts": "speech", "features": "features", "model": "detector",
                 "boundary": "boundary", "calibration": "calibration", "package": "calibration",
+                "verifier": "verifier",
                 "openwakeword": "open", "nanowakeword_cnn": "nano_cnn", "nanowakeword_gru": "nano_gru"}
     phase = explicit.get(str(progress.get("stage", "")).split(":")[0])
     if phase in plan and plan.index(phase) >= plan.index(current):
@@ -136,12 +145,16 @@ def build_overview(data_dir: Path, state: dict, *, log_text: str | None = None) 
     succeeded = not state.get("running") and state.get("exit_code") == 0
     failed = not state.get("running") and state.get("exit_code") not in (None, 0)
     position = plan.index(current)
+    verifier_unavailable = "on-device verifier was not published" in text.casefold()
     stages = []
     for index, key in enumerate(plan):
         status = "complete" if succeeded or index < position else "pending"
         if index == position and not succeeded:
             status = "failed" if failed else "running"
         title, detail = PHASES[key]
+        if key == "verifier" and verifier_unavailable:
+            status = "failed"
+            detail = "The wake detector was saved. The verifier was unavailable."
         stages.append({"stage": key, "title": title, "label": detail, "status": status})
     match = re.search(r"Generating\s+(\d+)\s+samples for|--samples(?:=|\s+)(\d+)", text)
     target = int(next(group for group in match.groups() if group)) if match else None
@@ -167,7 +180,7 @@ def build_overview(data_dir: Path, state: dict, *, log_text: str | None = None) 
     return {"run_id": state.get("run_id") or hashlib.sha256((str(state.get("safe_word")) + saved[:1024]).encode()).hexdigest()[:20],
             "safe_word": state.get("safe_word"), "running": bool(state.get("running")),
             "stages": stages, "current_stage": current, "completed": completed,
-            "remaining": len(stages) - completed - int(bool(state.get("running"))),
+            "remaining": sum(stage["status"] == "pending" for stage in stages),
             "speech": speech}
 
 

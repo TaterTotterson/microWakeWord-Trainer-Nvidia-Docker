@@ -236,7 +236,7 @@ class CommunityTests(unittest.TestCase):
                 env = spawn.call_args.kwargs["env"]
             self.assertEqual(env["MW_ISSUE_REPO"], REPOSITORY)
             self.assertEqual(env["MW_CATALOG_REPO"], REPOSITORY)
-            self.assertEqual(env["MW_CATALOG_DIR"], "microWakeWordsV10")
+            self.assertEqual(env["MW_CATALOG_DIR"], "microWakeWordsV11")
             self.assertEqual(env["MW_DRY_RUN"], "0")
             self.assertEqual(env["MWW_TTS_MODE"], "hybrid")
             self.assertEqual(read_json(self.worker.root / "state.json")["tts_mode"], "hybrid")
@@ -301,7 +301,10 @@ class CommunityTests(unittest.TestCase):
         server = SimpleNamespace(_append_train_log=lambda line: False,
                                  STATE={"training": {"exit_code": 0}}, _run_training_background=Mock(),
                                  _ensure_training_venv=Mock(), DATA_DIR=workspace)
-        with patch.dict(os.environ, {"TATER_WAKE_DATA_DIR": str(self.data), "MWW_TTS_MODE": "piper"}), patch.dict(sys.modules, {"trainer_server": server}):
+        suggestions = ["day tater", "ray tater", "hey tailor", "hey later", "hey waiter"]
+        with (patch.dict(os.environ, {"TATER_WAKE_DATA_DIR": str(self.data), "MWW_TTS_MODE": "piper"}),
+              patch.dict(sys.modules, {"trainer_server": server}),
+              patch("room_verifier.suggest_reject_phrases", return_value=suggestions) as generate):
             community_job.train(workspace, "hey tater", "hey_tater")
             self.assertEqual(os.environ["MWW_TTS_MODE"], "hybrid")
             self.assertEqual(Path(os.environ["PERSONAL_DIR"]), workspace / "personal_samples")
@@ -311,7 +314,9 @@ class CommunityTests(unittest.TestCase):
             if (ROOT / "cli").is_dir():
                 self.assertIn(str(workspace), os.environ["TRAIN_CMD"])
                 self.assertEqual(os.environ["REC_VENV_DIR"], sys.prefix)
+        generate.assert_called_once_with("hey tater", "en")
         options = server._run_training_background.call_args.kwargs
+        self.assertEqual(options["generated_negative_phrases"], suggestions)
         self.assertEqual(options["tts_mode"], "hybrid")
         self.assertTrue(all(options[name] for name in ("train_microwakeword", "train_openwakeword", "train_nanowakeword_cnn", "train_nanowakeword_gru")))
 
@@ -425,7 +430,7 @@ class CommunityPublicationTests(unittest.TestCase):
         self.assertEqual(receipt["commit"], self.git(self.repo, "rev-parse", "origin/main").strip())
         self.assertTrue(any(call[:3] == ("gh", "issue", "close") for call in self.calls))
         for suffix in SUFFIXES:
-            self.assertTrue(self.git(self.repo, "show", f"origin/main:microWakeWordsV10/hey_tater{suffix}"))
+            self.assertTrue(self.git(self.repo, "show", f"origin/main:microWakeWordsV11/hey_tater{suffix}"))
 
     def test_failed_push_keeps_complete_models_for_retry_without_retraining(self):
         self.fail_push = True
@@ -451,6 +456,32 @@ class CommunityPublicationTests(unittest.TestCase):
             self.assertEqual(worker.status()["completed_words"], 1)
         train.assert_called_once()
         self.assertFalse((self.community / "pending-publications/issue-12.json").exists())
+
+    def test_retries_v11_package_with_verifier_without_retraining(self):
+        def trained_with_verifier(workspace, phrase, word):
+            import hashlib
+            output = self.trained(workspace, phrase, word)
+            bundle_path = output / f"{word}.wake-bundle.json"
+            bundle = read_json(bundle_path)
+            verifier = output / f"{word}.verifier.json"
+            verifier.write_text('{"type": "phone_path_verifier"}')
+            bundle["wake_verifier"] = {"model": verifier.name}
+            bundle["files"][verifier.name] = hashlib.sha256(verifier.read_bytes()).hexdigest()
+            write_json(bundle_path, bundle)
+            return output
+
+        self.fail_push = True
+        with patch.object(community_job, "train", side_effect=trained_with_verifier) as train, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(community_job.run(), 75)
+            self.fail_push = False
+            self.assertEqual(community_job.run(), 0)
+        train.assert_called_once()
+        receipt = read_json(self.community / "jobs/issue-12/job.json")
+        self.assertEqual(receipt["catalog"], "microWakeWordsV11")
+        self.assertIn(".verifier.json", receipt["trained_hashes"])
+        self.assertIn("phone_path_verifier", self.git(self.repo, "show", "origin/main:microWakeWordsV11/hey_tater.verifier.json"))
+        self.assertIn("microWakeWordsV11/hey_tater.wake-bundle.json",
+                      (self.community / "jobs/issue-12/comment.md").read_text())
 
     def test_failed_training_never_publishes_or_claims_credit(self):
         with patch.object(community_job, "train", side_effect=RuntimeError("quality failed")), contextlib.redirect_stdout(io.StringIO()):

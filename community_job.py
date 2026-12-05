@@ -38,6 +38,12 @@ def catalog_validator(repo):
     return module
 
 
+def package_suffixes(bundle):
+    if "wake_verifier" in read_json(bundle):
+        return (*SUFFIXES, ".verifier.json")
+    return SUFFIXES
+
+
 def train(workspace, phrase, safe_word):
     # Import an isolated server instance only in this supervised subprocess.
     # All mutable directories point into the community job, never a personal word.
@@ -66,6 +72,7 @@ def train(workspace, phrase, safe_word):
                             f"{shlex.quote(str(source / 'train_wake_word'))} --samples=50000 --data-dir={shlex.quote(str(workspace))}")
     os.environ.update(env)
     import trainer_server as server
+    from room_verifier import suggest_reject_phrases
     if (source / "cli").is_dir():
         original_ensure = server._ensure_training_venv
 
@@ -93,6 +100,7 @@ def train(workspace, phrase, safe_word):
     server._append_train_log = output
     server.STATE["raw_phrase"] = phrase
     options = dict(tts_mode=COMMUNITY_TTS_MODE, english_accent="mixed",
+                   generated_negative_phrases=suggest_reject_phrases(phrase, "en"),
                    train_microwakeword=True, train_openwakeword=True,
                    train_nanowakeword_cnn=True, train_nanowakeword_gru=True)
     if (source / "cli").is_dir():
@@ -143,7 +151,9 @@ def run():
         raise ValueError("Invalid wake-word filename.")
     if row and (row.get("phrase") != phrase or row.get("safe_word") != safe_word):
         reject_request("The request changed. Discard its unfinished community job before retrying.")
-    row = {**row, "job_id": f"issue-{issue}", "repository": REPOSITORY, "issue": issue,
+    if row.get("catalog", "microWakeWordsV10") != CATALOG:
+        row = {}
+    row = {**row, "job_id": f"issue-{issue}", "repository": REPOSITORY, "catalog": CATALOG, "issue": issue,
            "phrase": phrase, "safe_word": safe_word, "account": os.environ.get("MW_COMMUNITY_ACCOUNT", ""),
            "started_at": row.get("started_at", now())}
     event("job", issue=issue, phrase=phrase, safe_word=safe_word)
@@ -151,7 +161,8 @@ def run():
     bundle = repo / CATALOG / f"{safe_word}.wake-bundle.json"
 
     def valid():
-        return all((repo / CATALOG / f"{safe_word}{suffix}").is_file() for suffix in SUFFIXES) and bool(validator.bundle_model_fields(bundle.resolve()))
+        return all((bundle.parent / f"{safe_word}{suffix}").is_file()
+                   for suffix in package_suffixes(bundle)) and bool(validator.bundle_model_fields(bundle.resolve()))
 
     try:
         if not valid():
@@ -163,16 +174,16 @@ def run():
             write_json(job / "job.json", row)
             workspace = prepare_workspace(data, root, issue)
             trained = train(workspace, phrase, safe_word)
-            # Publishing all seven files is a single catalog commit, validated
-            # with the catalog's hashes/engine/filename checks before pushing.
+            # Publish the detectors and any verifier profile in the same commit.
+            suffixes = package_suffixes(trained / bundle.name)
             bundle.parent.mkdir(parents=True, exist_ok=True)
-            for suffix in SUFFIXES:
+            for suffix in suffixes:
                 shutil.copy2(trained / f"{safe_word}{suffix}", bundle.parent / f"{safe_word}{suffix}")
             if not valid():
                 raise RuntimeError("The complete community package failed validation.")
             row["trained_here"] = True
             row["trained_hashes"] = {suffix: hashlib.sha256((bundle.parent / f"{safe_word}{suffix}").read_bytes()).hexdigest()
-                                     for suffix in SUFFIXES}
+                                     for suffix in suffixes}
         elif row.get("trained_hashes"):
             # A simultaneous duplicate-word request may have won publication.
             # Credit only the package actually produced by this installation.
@@ -182,7 +193,7 @@ def run():
         write_json(job / "job.json", row)
         event("publishing")
         command(sys.executable, str(repo / "scripts/generate_wake_word_manifest.py"))
-        files = [f"{CATALOG}/{safe_word}{suffix}" for suffix in SUFFIXES]
+        files = [f"{CATALOG}/{safe_word}{suffix}" for suffix in package_suffixes(bundle)]
         command("git", "add", "--", *files, "wake_word_manifest.json")
         if command("git", "diff", "--cached", "--quiet", check=False).returncode:
             command("git", "commit", "-m", f"Add wake word: {safe_word}")

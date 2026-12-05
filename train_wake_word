@@ -192,8 +192,17 @@ fi
 # Build an optional, separately cached near-miss corpus for MicroWakeWord.
 # Reviewed real-world false wakes keep a stronger training weight than these
 # synthesized examples.
+reject_phrases_json="${MWW_GENERATED_NEGATIVE_PHRASES_JSON:-[]}"
+if [[ "${MWW_AUTO_REJECT_PHRASES:-0}" == "1" ]]; then
+    if suggested_phrases="$(python "${CLIDIR}/../room_verifier.py" --existing="$reject_phrases_json" -- "$WAKE_WORD" "$LANGUAGE")"; then
+        reject_phrases_json="$suggested_phrases"
+        echo "Phrases to reject: $reject_phrases_json"
+    else
+        echo "Could not generate reject phrase suggestions. Continuing with the supplied list."
+    fi
+fi
 python -u "${CLIDIR}/generate_negative_tts.py" \
-    --phrases-json="${MWW_GENERATED_NEGATIVE_PHRASES_JSON:-[]}" \
+    --phrases-json="$reject_phrases_json" \
     --target-phrase="${WAKE_WORD}" \
     --root-dir="${DATA_DIR}/work/generated_negative_samples" \
     --generator-script="${CLIDIR}/tts_generate_samples.py" \
@@ -263,7 +272,8 @@ TRAINER_ARGS=(
 if [[ "${BOUNDARY_ONLY:-false}" == "true" ]]; then
     TRAINER_ARGS+=(--boundary-only)
 fi
-"${CLIDIR}/wake_word_sample_trainer" \
+MWW_VERIFIER_TTS_MODE="$TTS_MODE" MWW_VERIFIER_ACCENT="$ENGLISH_ACCENT" \
+  "${CLIDIR}/wake_word_sample_trainer" \
     "${TRAINER_ARGS[@]}" \
     "${WAKE_WORD}" "${WAKE_WORD_TITLE}"
 

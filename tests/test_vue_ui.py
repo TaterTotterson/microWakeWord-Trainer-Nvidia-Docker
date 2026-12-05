@@ -10,6 +10,17 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class VueTrainerUiTests(unittest.TestCase):
+
+    def test_word_deletion_lives_in_the_manage_tab(self) -> None:
+        workspace = (REPO_ROOT / "frontend/src/components/WordWorkspace.vue").read_text(encoding="utf-8")
+        self.assertIn("{id:'manage',label:'Manage'}", workspace)
+        recordings = workspace.index("""v-else-if="tab === 'recordings'" """)
+        manage = workspace.index("""v-else-if="tab === 'manage'" """)
+        delete = workspace.index('@click="deleteSavedWord(word)"')
+        self.assertLess(recordings, manage)
+        self.assertLess(manage, delete)
+        self.assertEqual(workspace.count('@click="deleteSavedWord(word)"'), 1)
+
     def test_frontend_uses_typed_vue_and_vite(self) -> None:
         package = json.loads((REPO_ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
         self.assertEqual(package["dependencies"]["vue"], "3.5.40")

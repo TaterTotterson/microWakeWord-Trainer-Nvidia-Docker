@@ -20,13 +20,19 @@ models with an NVIDIA GPU in Docker, with a per-word **wake-boundary model**
 for compatible satellites. Use the guided UI to add recordings, train, compare
 versions, and copy the JSON links for your devices.
 
-## Release 48.6
+## Release 49
 
-Piper, Pocket, and Qwen now recover from a failed generation worker without regenerating completed clips. Retries verify saved audio, retry missing or damaged clips, and keep a smaller inference batch after a failure. See [what changed](WHATS_NEW.md) for all updates and fixes.
+English microWakeWord training now produces an on-device wake verifier for compatible satellites. The Trainer also suggests phrases to reject, shows verifier results for saved versions, and adds tools to remove saved words and versions. See [what changed](WHATS_NEW.md) for all updates and fixes.
 
 For personal wake-word training, choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
 
-See [TTS worker recovery](docs/tts-recovery.md) for retry behavior and limits. Existing completed sample caches remain valid. V10 community training continues to use the fixed Qwen + Pocket + Piper setup.
+See [TTS worker recovery](docs/tts-recovery.md) for retry behavior and limits. Existing completed sample caches remain valid. V11 community training continues to use the fixed Qwen + Pocket + Piper setup.
+
+### On-device wake verifier
+
+Training an English microWakeWord model also fits a room verifier profile. The Trainer builds sound-alikes for the phrase and reuses approved wake and false-wake recordings when available. It replays matched wake and rival clips through the new detector under the same room and background conditions. The verifier learns which competing pronunciations to score from detector triggers in the training split. It checks that cutoff on separate voices and rooms, including extra loud-room tests for voices labeled as young children. Generated recordings can be used on their own.
+
+The wake bundle contains an optional `wake_verifier` entry for a compact `.verifier.json` profile tied to the microWakeWord model checksum. The Trainer chooses the strongest cutoff that keeps at least 90% of genuine wakes in calibration. The results show a quality rating and the number of genuine wakes kept and false wakes blocked on held-out clips. Using the verifier requires a Tater or Home Assistant bridge version that supports this bundle entry and satellite firmware that supports the shared acoustic model.
 
 ## Use your models with Tater or Home Assistant
 
@@ -79,7 +85,7 @@ That image uses the unofficial
 [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
 licensed **CC BY-NC 4.0**.
 
-To pin a release, use `:v48.6` or `:v48.6-blackwell` instead of a rolling tag.
+To pin a release, use `:v49` or `:v49-blackwell` instead of a rolling tag.
 To update, pull the chosen tag and recreate the container with the same data
 mount. The first training run downloads models and datasets and needs extra
 time and disk space; later runs reuse the cached files.

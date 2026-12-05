@@ -69,6 +69,7 @@ export interface TrainingSummary extends JsonRecord {
   tone: string;
   message: string;
   models: TrainingSummaryModel[];
+  wake_verifier?: TrainingSummaryModel;
 }
 
 export interface SessionPayload extends JsonRecord {
@@ -163,6 +164,7 @@ export interface WakeWordItem extends JsonRecord {
   available_engines?: string[];
   nanowakeword_architectures?: string[];
   nanowakeword_models?: Record<string, string>;
+  wake_verifier?: TrainingSummaryModel | null;
 }
 
 export interface WakeWordLibraryItem extends JsonRecord {
@@ -191,6 +193,7 @@ export interface TrainingRun extends JsonRecord {
   completed_at: string;
   selected_models: string[];
   summary?: TrainingSummary;
+  wake_verifier?: TrainingSummaryModel | null;
   version?: number;
   is_current?: boolean;
   restorable?: boolean;

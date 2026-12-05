@@ -1,14 +1,13 @@
-"""Read immutable training artifacts and safely select a published version.
+"""Read, publish, and delete saved training versions.
 
-Training-run snapshots remain untouched. Selecting a version only replaces the
-published artifacts; recordings, generated speech, and feature caches are not
-part of this operation. Callers must hold the trainer's publishing/run lock.
+Publishing and deletion are coordinated by the trainer's publishing/run lock.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -17,10 +16,15 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import quote
 
+from training_summary import build_verifier_summary
 from wake_bundle import esphome_manifest, read_json
 
 
 ARTIFACT_SUFFIXES = {".json", ".tflite", ".onnx", ".data", ".pkl"}
+
+
+class CurrentVersionError(ValueError):
+    pass
 
 
 def _segment(value: str) -> str:
@@ -35,6 +39,10 @@ def word_directory(data_dir: Path, safe_word: str) -> Path:
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError("Invalid wake-word directory.")
     return path
+
+
+def deleted_runs_directory(data_dir: Path, safe_word: str) -> Path:
+    return word_directory(data_dir, safe_word) / "deleted_runs"
 
 
 def run_directory(data_dir: Path, safe_word: str, run_id: str) -> Path:
@@ -147,8 +155,11 @@ def validate_version(data_dir: Path, safe_word: str, run_id: str) -> tuple[dict[
 
 def version_catalog(data_dir: Path, trained_dir: Path, safe_word: str, runs: list[dict[str, Any]], base_url: str = "", *, prefer_committed: bool = False) -> list[dict[str, Any]]:
     current = published_run_id(data_dir, trained_dir, safe_word, prefer_committed=prefer_committed)
+    ids = {str(run.get("run_id") or "") for run in runs}
+    ids.update(path.name for path in deleted_runs_directory(data_dir, safe_word).glob("*") if path.is_dir())
+    versions = {run_id: number for number, run_id in enumerate(sorted(ids), start=1)}
     rows = []
-    for index, run in enumerate(runs):
+    for run in runs:
         run_id = str(run.get("run_id") or "")
         prefix = f"{base_url.rstrip('/')}/api/wake_word_library/{quote(safe_word)}/runs/{quote(run_id)}/artifacts"
         try:
@@ -157,9 +168,13 @@ def version_catalog(data_dir: Path, trained_dir: Path, safe_word: str, runs: lis
         except (ValueError, FileNotFoundError):
             bundle = {}
         usable = bool(bundle) and any(code == 0 for code in (run.get("outcomes") or {}).values())
+        verifier = None
+        if usable and f"{safe_word}.verifier.json" in run.get("artifacts", []):
+            verifier = build_verifier_summary(bundle_file.parent, safe_word, bundle)
         rows.append({
             **run,
-            "version": len(runs) - index,
+            "version": versions[run_id],
+            "wake_verifier": verifier,
             "is_current": run_id == current,
             "json_url": f"{prefix}/{quote(safe_word)}.wake-bundle.json" if usable else "",
             "esphome_json_url": f"{prefix}/{quote(safe_word)}.esphome.json" if usable and bundle.get("micro_wake_word") else "",
@@ -178,6 +193,36 @@ def version_json(data_dir: Path, safe_word: str, run_id: str, filename: str) -> 
         artifact_path(data_dir, safe_word, run_id, str(micro.get("model") or ""))
         return esphome_manifest(micro)
     return read_json(artifact_path(data_dir, safe_word, run_id, filename))
+
+
+def delete_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: str) -> bool:
+    """Remove a version from history and return whether its files were reclaimed."""
+    marker = deleted_runs_directory(data_dir, safe_word) / _segment(run_id)
+    snapshot = marker / "snapshot"
+    if snapshot.resolve() != snapshot:
+        raise ValueError("Invalid deleted version directory.")
+
+    try:
+        run = run_directory(data_dir, safe_word, run_id)
+    except FileNotFoundError:
+        if not snapshot.is_dir():
+            raise
+    else:
+        if run.resolve() != run or snapshot.exists():
+            raise ValueError("Invalid version directory.")
+        if published_run_id(data_dir, trained_dir, safe_word) == run_id:
+            raise CurrentVersionError("Publish another version before deleting the current one.")
+        # Rename first so readers see either a complete snapshot or a missing
+        # version. The empty marker reserves its version number and artifact URLs.
+        marker.mkdir(parents=True, exist_ok=True)
+        run.rename(snapshot)
+
+    try:
+        shutil.rmtree(snapshot)
+    except OSError:
+        logging.getLogger(__name__).warning("Could not reclaim deleted version files in %s", snapshot, exc_info=True)
+        return False
+    return True
 
 
 def publish_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: str) -> dict[str, Any]:

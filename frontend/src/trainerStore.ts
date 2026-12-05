@@ -101,6 +101,7 @@ export const trainer = reactive({
   autoForm: defaultAutoForm(),
   wakeWords: [] as WakeWordItem[],
   wakeWordLibrary: [] as WakeWordLibraryItem[],
+  libraryLoaded: false,
   modelHistory: [] as TrainingRun[],
   managedData: emptyManagedData(),
   selectedFiles: [] as File[],
@@ -551,6 +552,7 @@ export async function refreshWakeWordLibrary(quiet = false, live = false): Promi
     const previous = new Map(trainer.wakeWordLibrary.map(word => [word.safe_word, word]));
     trainer.wakeWordLibrary = Array.isArray(payload.words)
       ? payload.words.map((word: WakeWordLibraryItem) => ({ ...previous.get(word.safe_word), ...word })) : [];
+    trainer.libraryLoaded = true;
     const histories = await Promise.all(trainer.wakeWordLibrary.map(async (word) => {
       const signature = JSON.stringify([word.run_count, word.published_run_id, word.latest_run]);
       if (live && historySignatures.get(word.safe_word) === signature) return trainer.modelHistory.filter(run => run.safe_word === word.safe_word);
@@ -598,6 +600,75 @@ export async function publishSavedVersion(word: WakeWordLibraryItem, run: Traini
   } catch (error) {
     reportError(error, "The published version could not be changed.");
   } finally { setBusy("version-publish", false); }
+}
+
+export async function deleteSavedVersion(word: WakeWordLibraryItem, run: TrainingRun): Promise<void> {
+  if (run.is_current || trainer.training.running || isBusy("version-delete") || isBusy("version-publish")) return;
+  const label = run.version ? `version ${run.version}` : "this version";
+  if (!window.confirm(`Delete ${label} of “${word.phrase}”? Its saved results, model files, and version links will be removed.`)) return;
+  setBusy("version-delete", true);
+  try {
+    const path = `/api/wake_word_library/${encodeURIComponent(word.safe_word)}/runs/${encodeURIComponent(run.run_id)}`;
+    const result = await request<{ files_removed: boolean }>(path, { method: "DELETE" });
+    trainer.modelHistory = trainer.modelHistory.filter(saved => saved.safe_word !== word.safe_word || saved.run_id !== run.run_id);
+    historySignatures.delete(word.safe_word);
+    await Promise.allSettled([refreshWakeWordLibrary(true)]);
+    if (result.files_removed) notify("Version deleted.");
+    else notify("Version removed from history. Some files could not be removed from disk.", "warning");
+  } catch (error) {
+    reportError(error, "The version could not be deleted.");
+  } finally {
+    setBusy("version-delete", false);
+  }
+}
+
+export async function deleteSavedWord(word: WakeWordLibraryItem): Promise<void> {
+  if (trainer.training.running || isBusy("word-delete") || isBusy("version-delete") || isBusy("version-publish")) return;
+  const confirmation = window.prompt(`Permanently delete “${word.phrase}” and all its recordings, models, and versions? Type the exact wake phrase to confirm.`);
+  if (confirmation === null) return;
+  if (confirmation !== word.phrase) {
+    notify("Enter the exact wake phrase to confirm deletion.", "warning");
+    return;
+  }
+
+  setBusy("word-delete", true);
+  try {
+    await request(`/api/wake_word_library/${encodeURIComponent(word.safe_word)}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmation }),
+    });
+    trainer.wakeWordLibrary = trainer.wakeWordLibrary.filter(saved => saved.safe_word !== word.safe_word);
+    trainer.modelHistory = trainer.modelHistory.filter(run => run.safe_word !== word.safe_word);
+    trainer.wakeWords = trainer.wakeWords.filter(saved => saved.key !== word.safe_word);
+    historySignatures.delete(word.safe_word);
+    if (trainer.selectedWord === word.safe_word) {
+      trainer.selectedWord = "";
+      trainer.activeView = "firmware";
+    }
+    const phrase = word.phrase.trim().toLowerCase().replace(/\s+/g, " ");
+    const draftKey = JSON.stringify([phrase, word.language || trainer.language]);
+    manualRejectDrafts.delete(draftKey);
+    automaticallySuggested.delete(draftKey);
+    if (activeRejectDraft === draftKey) {
+      activeRejectDraft = "";
+      trainer.generatedNegativePhrases = "";
+    }
+    if (trainer.session.safe_word === word.safe_word) {
+      trainer.session = { ...trainer.session, safe_word: "", raw_phrase: "" };
+      trainer.phrase = "";
+      trainer.samples = emptySamples();
+    }
+    await Promise.allSettled([
+      refreshWakeWordLibrary(true), refreshWakeWords(true), refreshSession(false),
+      refreshSamples(true), refreshCaptured(true), refreshAuto(),
+    ]);
+    notify(`“${word.phrase}” deleted.`);
+  } catch (error) {
+    reportError(error, "The wake word could not be deleted.");
+  } finally {
+    setBusy("word-delete", false);
+  }
 }
 
 export async function refreshManagedData(quiet = false): Promise<ManagedDataPayload> {
@@ -653,6 +724,71 @@ export async function copyWakeWord(url: string): Promise<void> {
   }
 }
 
+const manualRejectDrafts = new Map<string, string>();
+const automaticallySuggested = new Set<string>();
+const rejectSuggestionRequests = new Map<string, symbol>();
+let activeRejectDraft = "";
+
+export function supportsRejectSuggestions(language: string): boolean {
+  return language.toLowerCase().split(/[-_]/, 1)[0] === "en";
+}
+
+function rejectContext(scheduled: boolean) {
+  const phrase = (scheduled ? trainer.autoForm.wake_phrase : trainer.session.raw_phrase || trainer.phrase).trim();
+  const language = scheduled ? trainer.autoForm.language : trainer.session.language || trainer.language;
+  return { phrase, language, key: JSON.stringify([phrase.toLowerCase().replace(/\s+/g, " "), language]) };
+}
+
+export async function suggestRejectPhrases({ scheduled = false, automatic = false } = {}): Promise<void> {
+  const { phrase, language, key } = rejectContext(scheduled);
+  if (!scheduled && phrase && activeRejectDraft !== key) {
+    if (activeRejectDraft) {
+      manualRejectDrafts.set(activeRejectDraft, trainer.generatedNegativePhrases);
+      trainer.generatedNegativePhrases = manualRejectDrafts.get(key) || "";
+    }
+    activeRejectDraft = key;
+  }
+  if (!phrase || !supportsRejectSuggestions(language)) return;
+
+  const getDraft = () => scheduled ? trainer.autoForm.generated_negative_phrases : trainer.generatedNegativePhrases;
+  const initial = getDraft();
+  if (automatic && (initial.trim() || automaticallySuggested.has(key))) return;
+  const busyKey = scheduled ? "suggest-scheduled-rejects" : "suggest-rejects";
+  if (!automatic && isBusy(busyKey)) return;
+  if (automatic) automaticallySuggested.add(key);
+
+  const token = Symbol();
+  rejectSuggestionRequests.set(busyKey, token);
+  setBusy(busyKey, true);
+  try {
+    const query = new URLSearchParams({ phrase, language });
+    const { phrases } = await getJson<{ phrases: string[] }>(`/api/reject_phrase_suggestions?${query}`);
+    if (rejectSuggestionRequests.get(busyKey) !== token || rejectContext(scheduled).key !== key) {
+      if (automatic) automaticallySuggested.delete(key);
+      return;
+    }
+    const current = getDraft();
+    if (automatic && current !== initial) return;
+    const existing = new Set(current.split(/[\n,]+/).map(line => line.trim().toLowerCase().replace(/\s+/g, " ")));
+    const additions = phrases.filter(candidate => !existing.has(candidate.toLowerCase()));
+    if (!additions.length) {
+      if (!automatic) notify("No additional sound-alikes were found.");
+      return;
+    }
+    const updated = [current.trimEnd(), ...additions].filter(Boolean).join("\n");
+    if (scheduled) trainer.autoForm.generated_negative_phrases = updated;
+    else trainer.generatedNegativePhrases = updated;
+  } catch (error) {
+    if (automatic) automaticallySuggested.delete(key);
+    else reportError(error, "Sound-alike suggestions are unavailable.");
+  } finally {
+    if (rejectSuggestionRequests.get(busyKey) === token) {
+      rejectSuggestionRequests.delete(busyKey);
+      setBusy(busyKey, false);
+    }
+  }
+}
+
 export async function startTraining(): Promise<void> {
   if (![
     trainer.trainMicroWakeWord,
@@ -678,11 +814,6 @@ export async function startTraining(): Promise<void> {
     }
   }
   await Promise.all([refreshSession(), refreshSamples(true)]);
-  let allowNoPersonal = false;
-  if (!personalCount.value) {
-    allowNoPersonal = window.confirm("No positive samples are saved. Train anyway without personal voices?");
-    if (!allowNoPersonal) return;
-  }
   trainer.trainingTargets = [
     ...(trainer.trainMicroWakeWord ? ["MicroWakeWord", "Wake boundary"] : []),
     ...(trainer.trainOpenWakeWord ? ["openWakeWord"] : []),
@@ -695,7 +826,7 @@ export async function startTraining(): Promise<void> {
   trainer.activeView = "training";
   try {
     await postJson("/api/train", {
-      allow_no_personal: allowNoPersonal,
+      allow_no_personal: true,
       train_microwakeword: trainer.trainMicroWakeWord,
       train_openwakeword: trainer.trainOpenWakeWord,
       train_nanowakeword_cnn: trainer.trainNanoWakeWordCnn,
@@ -859,34 +990,32 @@ export async function initializeTrainer(): Promise<void> {
   const generation = ++lifecycle;
   setBusy("bootstrap", true);
   try {
-    await Promise.allSettled([
-      refreshSession(),
-      refreshSamples(true),
-      refreshCaptured(true),
-      refreshAuto(true),
-      refreshWakeWords(true),
-      refreshWakeWordLibrary(true),
-    ]);
+    const session = await getJson<SessionPayload>("/api/session");
+    if (generation !== lifecycle) return;
+    applySession(session);
     ensureSupportedTtsMode();
-    await refreshTrainingOverview();
-    if (trainer.training.running) trainer.activeView = "training";
-    trainer.initialized = true;
-  } finally {
-    setBusy("bootstrap", false);
-    if (generation === lifecycle) {
-      liveUpdates?.stop();
-      liveUpdates = createLiveUpdates({
-        synchronize: synchronizeLive,
-        training: payload => applyLiveTraining(payload as TrainingState),
-        state: state => { trainer.liveState = state; },
-      });
-      liveUpdates.start();
-    }
+  } catch {
+    // Live synchronization retries the session if the first request fails.
   }
+  if (generation !== lifecycle) return;
+  setBusy("bootstrap", false);
+  if (trainer.training.running) trainer.activeView = "training";
+  trainer.initialized = true;
+
+  // The session is enough to open the workspace. Live sync loads the other
+  // panels and the light library listing, which skips recursive storage scans.
+  liveUpdates?.stop();
+  liveUpdates = createLiveUpdates({
+    synchronize: synchronizeLive,
+    training: payload => applyLiveTraining(payload as TrainingState),
+    state: state => { trainer.liveState = state; },
+  });
+  liveUpdates.start();
 }
 
 export function disposeTrainer(): void {
   lifecycle += 1;
+  setBusy("bootstrap", false);
   liveUpdates?.stop();
   liveUpdates = null;
   lastOverviewRefresh = -Infinity;

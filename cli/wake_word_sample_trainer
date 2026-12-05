@@ -968,6 +968,27 @@ meta["tater_wake_boundary"] = {
 json_path.write_text(json.dumps(meta, indent=4, ensure_ascii=False) + "\n", encoding="utf-8")
 PY
 
+# The shared training environment contains Piper and ONNX Runtime.
+if ! "${DATA_DIR}/.venv/bin/python" -u "${PROGDIR}/../train_room_verifier.py" \
+    --phrase "$WAKE_WORD" --language "$LANGUAGE" \
+    --detector "$tflite_path" --detector-metadata "$json_path" \
+    --generated "${WORK_DIR}/wake_word_samples" \
+    --personal "${PERSONAL_DIR:-${DATA_DIR}/personal_samples}" \
+    --negatives "${NEGATIVE_DIR:-${DATA_DIR}/negative_samples}" \
+    --mined-negatives "${WORK_DIR}/mined_hard_negatives" \
+    --generated-negatives "${WORK_DIR}/generated_negative_samples/combined" \
+    --background "${DATA_DIR}/training_datasets/audioset_16k" \
+    --background "${DATA_DIR}/training_datasets/fma_16k" \
+    --background "${DATA_DIR}/training_datasets/chime_16k" \
+    --room-ir "${DATA_DIR}/training_datasets/mit_rirs_16k" \
+    --negative-generator "${PROGDIR}/generate_negative_tts.py" \
+    --tts-generator "${PROGDIR}/tts_generate_samples.py" \
+    --data-dir "${DATA_DIR}" --tts-mode "${MWW_VERIFIER_TTS_MODE:-hybrid}" \
+    --accent "${MWW_VERIFIER_ACCENT:-mixed}" \
+    --output "${OUTPUT_DIR}/${wake_word_filename}.verifier.json"; then
+  echo "⚠️ On-device verifier was not published. The trained wake detector is available."
+fi
+
 echo "Name:     ${WAKE_WORD_TITLE}"
 echo "Model:    ${tflite_path}"
 echo "Metadata: ${json_path}"

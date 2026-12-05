@@ -43,6 +43,8 @@ COPY --chown=root:root --chmod=0644 \
     watcher_cleanup.py \
     voice_mix.py \
     mww_hard_negatives.py \
+    room_verifier.py \
+    train_room_verifier.py \
     nanowakeword_stage.py \
     shared_feature_bank.py \
     dataset_download.py \
@@ -56,6 +58,7 @@ COPY --chown=root:root --chmod=0644 \
 
 # CLI folder
 COPY --chown=root:root cli/ /root/mww-scripts/cli/
+COPY --chown=root:root room_verifier_assets/ /root/mww-scripts/room_verifier_assets/
 
 # Make all CLI scripts executable (avoids "Permission denied")
 RUN chmod -R a+x /root/mww-scripts/cli

@@ -32,6 +32,7 @@ install_ui_deps() {
     "python-multipart==${PY_MULTIPART_VERSION}" \
     "silero-vad>=5.0.0" \
     "numpy>=1.24.0" \
+    "piper-phonemize-cross==1.2.1" \
     "faster-whisper>=1.0.0" \
     "av>=11,<19" \
     "onnx-asr[hub]>=0.12.0" \
@@ -81,6 +82,7 @@ exact = {
     "fastapi": fastapi_version,
     "uvicorn": uvicorn_version,
     "python-multipart": multipart_version,
+    "piper-phonemize-cross": "1.2.1",
 }
 minimum = {
     "silero-vad": "5.0.0",

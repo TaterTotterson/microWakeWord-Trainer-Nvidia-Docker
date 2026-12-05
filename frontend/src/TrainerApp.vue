@@ -12,6 +12,7 @@ import {
   isBusy, itemAudioUrl, macDataFolderPickerAvailable, negativeCount, notify, personalCount, previewPhrase, refreshAuto,
   refreshCaptured, refreshManagedData, refreshSamples, refreshWakeWordLibrary, refreshWakeWords, removeSample, revertSample, reviewCaptured,
   retryOpenWakeWord, revalidateNanoWakeWord, runAutoAction, saveAuto, selectFiles, selectedSamples, startBoundaryTraining, startSession, startTraining, stopSession, sttEngines,
+  suggestRejectPhrases, supportsRejectSuggestions,
   trainer, ttsRoute, unlinkTater, uploadSelectedFiles, chooseDataDirectory, useSavedWord,
 } from "./trainerStore";
 import type { AudioItem, ManagedDataItem, SampleBucket, ViewName, WakeWordLibraryItem } from "./types";
@@ -20,6 +21,12 @@ const uploadInput = ref<HTMLInputElement | null>(null);
 const consoleLog = ref<HTMLElement | null>(null);
 const trainingLogDialog = ref<HTMLDialogElement | null>(null);
 const pipeline = computed(() => trainer.trainingOverview);
+const acceptedSpeech = computed(() => {
+  const speech = pipeline.value?.speech;
+  if (!speech || !(speech.target || speech.accepted)) return null;
+  const count = speech.accepted.toLocaleString();
+  return { ...speech, countLabel: speech.target ? `${count} / ${speech.target.toLocaleString()}` : count };
+});
 const consoleFollowing = ref(true);
 const linkUrl = ref("");
 const linkCode = ref("");
@@ -122,6 +129,11 @@ const retryableOpenWakeWord = computed(() => {
   const unfinished = trainer.wakeWords.filter((word) => !word.dual_model);
   return unfinished.find((word) => String(word.key || "") === active) || unfinished[0];
 });
+const completedRunModels = computed(() => {
+  const summary = trainer.training.summary;
+  const models = summary?.models || [];
+  return summary?.wake_verifier ? [...models, summary.wake_verifier] : models;
+});
 const retryableNanoWakeWord = computed(() => {
   const models = Array.isArray(trainer.training.summary?.models) ? trainer.training.summary.models : [];
   return models.find((model) => model.failure_kind === "quality_rejected" && String(model.id || "").startsWith("nano_"));
@@ -152,6 +164,9 @@ const autoSelectedEngines = computed(() => [
 ]);
 
 watch([() => trainer.language, () => trainer.ttsMode], ensureSupportedTtsMode);
+watch([() => trainer.activeView, () => trainer.wizardStep, () => trainer.session.safe_word, () => trainer.session.language], ([view, step, word]) => {
+  if (view === "trainer" && step >= 2 && word) void suggestRejectPhrases({ automatic: true });
+});
 watch(() => trainer.toast.serial, () => window.setTimeout(() => { trainer.toast.message = ""; }, 4500));
 watch(consoleLines, async () => {
   if (!consoleFollowing.value) return;
@@ -202,7 +217,7 @@ function scrollConsoleToBottom(): void {
 function changeView(view: ViewName): void {
   trainer.activeView = view;
   document.querySelectorAll("details.workspace-more[open]").forEach(menu => menu.removeAttribute("open"));
-  const run = view === "home" ? refreshWakeWordLibrary(true) : view === "auto" ? refreshAuto(false)
+  const run = view === "home" ? refreshWakeWordLibrary(true, true) : view === "auto" ? refreshAuto(false)
     : view === "captured" ? refreshCaptured()
       : view === "samples" ? refreshSamples()
         : view === "firmware" ? Promise.all([refreshWakeWords(), refreshWakeWordLibrary()])
@@ -352,7 +367,7 @@ function showCompletedWord(): void {
           <header class="workspace-heading"><div><span class="eyebrow">{{ trainer.wizardRetrain ? 'Improve an existing word' : 'New wake word' }}</span><h2>{{ trainer.wizardRetrain ? `Train a new version of “${trainer.phrase}”` : 'Create a wake word' }}</h2><p>Phrase → recordings → models → review.</p></div><span v-if="trainer.session.safe_word" class="pill">{{ trainer.session.raw_phrase }}</span></header>
           <div class="wizard-steps" aria-label="Setup progress"><button v-for="(step, index) in ['Phrase', 'Recordings', 'Models', 'Review']" :key="step" type="button" :aria-current="trainer.wizardStep === index ? 'step' : undefined" :disabled="index > 0 && !trainer.session.safe_word || index === 3 && !selectedModelNames.length" @click="trainer.wizardStep = index"><b>{{ index < trainer.wizardStep ? '✓' : index + 1 }}</b>{{ step }}</button></div>
         </template>
-        <TrainerWelcome v-if="trainer.activeView === 'home'" @create="createWord" @open="openWord" />
+        <TrainerWelcome v-if="trainer.activeView === 'home'" @create="createWord" @open="openWord" @browse="changeView('firmware')" />
         <TrainerWelcome v-else-if="trainer.activeView === 'firmware' || (trainer.activeView === 'word' && !selectedWord)" library @create="createWord" @open="openWord" />
         <WordWorkspace v-else-if="trainer.activeView === 'word' && selectedWord" :word="selectedWord" @retrain="retrainWord" @recordings="manageWordRecordings" />
         <template v-else-if="trainer.activeView === 'training'">
@@ -361,13 +376,23 @@ function showCompletedWord(): void {
           <div class="training-workspace-grid">
             <section class="panel training-stages-panel">
               <header class="workspace-section-title"><div><h3>Training pipeline</h3><p v-if="pipeline?.stages.length">{{ pipeline.completed }} of {{ pipeline.stages.length }} stages done<template v-if="trainer.training.running"> · {{ pipeline.remaining }} waiting</template></p><p v-else>Loading the overall training stages…</p></div><button type="button" @click="trainer.consoleOpen = true"><UiIcon name="file" />View log</button></header>
-              <div v-if="pipeline?.speech && (pipeline.speech.target || pipeline.speech.accepted)" class="accepted-speech-progress">
-                <div class="accepted-speech-heading"><span>Accepted wake-word samples</span><strong>{{ pipeline.speech.accepted.toLocaleString() }}<template v-if="pipeline.speech.target"> / {{ pipeline.speech.target.toLocaleString() }}</template></strong></div>
-                <div v-if="pipeline.speech.percent !== null" class="console-progress-track" role="progressbar" aria-label="Accepted wake-word samples" :aria-valuenow="pipeline.speech.accepted" :aria-valuemax="pipeline.speech.target ?? undefined" aria-valuemin="0"><i :style="{ width: `${pipeline.speech.percent}%` }" /></div>
-                <small>{{ pipeline.speech.complete ? 'Speech corpus ready.' : 'Clips count after passing speech and audio checks. Rejected clips are replaced.' }}</small>
+              <div v-if="acceptedSpeech && !acceptedSpeech.complete" class="accepted-speech-progress">
+                <div class="accepted-speech-heading"><span>Accepted wake-word samples</span><strong>{{ acceptedSpeech.countLabel }}</strong></div>
+                <div v-if="acceptedSpeech.percent !== null" class="console-progress-track" role="progressbar" aria-label="Accepted wake-word samples" :aria-valuenow="acceptedSpeech.accepted" :aria-valuemax="acceptedSpeech.target ?? undefined" aria-valuemin="0"><i :style="{ width: `${acceptedSpeech.percent}%` }" /></div>
+                <small>Clips count after passing speech and audio checks. Rejected clips are replaced.</small>
               </div>
               <div v-if="trainingProgress" class="console-progress" :class="{ indeterminate: trainingProgressPercent === null && !['complete', 'failed'].includes(trainingProgress.status || ''), complete: trainingProgress.status === 'complete', failed: trainingProgress.status === 'failed' }"><div class="console-progress-head"><div><span>Current task progress</span><strong>{{ trainingProgress.label || 'Working…' }}</strong></div><b>{{ trainingProgress.status === 'failed' ? 'Failed' : trainingProgress.status === 'complete' ? 'Done' : trainingProgressPercent === null ? 'Working' : `${trainingProgressPercent.toFixed(1)}%` }}</b></div><div class="console-progress-track" role="progressbar" aria-label="Current training task progress" :aria-valuenow="trainingProgressPercent ?? undefined" aria-valuemin="0" aria-valuemax="100"><i :style="{ width: ['complete', 'failed'].includes(trainingProgress.status || '') ? '100%' : trainingProgressPercent === null ? '38%' : `${trainingProgressPercent}%` }" /></div><div v-if="trainingProgressFacts.length" class="console-progress-facts"><span v-for="fact in trainingProgressFacts" :key="fact">{{ fact }}</span></div></div>
-              <div v-if="pipeline?.stages.length" class="training-stage-list" aria-label="Overall training stages"><article v-for="stage in pipeline.stages" :key="stage.stage" :class="stage.status" :aria-current="stage.status === 'running' ? 'step' : undefined"><UiIcon :name="stage.status === 'complete' ? 'check' : stage.status === 'running' ? 'activity' : 'circle'" /><div><strong>{{ stage.title }}</strong><small v-if="stage.status === 'running' || stage.status === 'failed'">{{ stage.label }}</small></div><span class="pill" :class="stage.status === 'complete' ? 'success' : stage.status === 'failed' ? 'error' : ''">{{ stage.status === 'complete' ? 'Done' : stage.status === 'failed' ? 'Stopped' : stage.status === 'running' ? 'Running' : 'Waiting' }}</span></article></div>
+              <div v-if="pipeline?.stages.length" class="training-stage-list" aria-label="Overall training stages">
+                <article v-for="stage in pipeline.stages" :key="stage.stage" :class="stage.status" :aria-current="stage.status === 'running' ? 'step' : undefined">
+                  <UiIcon :name="stage.status === 'complete' ? 'check' : stage.status === 'running' ? 'activity' : 'circle'" />
+                  <div>
+                    <strong>{{ stage.title }}</strong>
+                    <small v-if="stage.status === 'running' || stage.status === 'failed'">{{ stage.label }}</small>
+                    <small v-if="stage.stage === 'speech' && acceptedSpeech?.complete">{{ acceptedSpeech.countLabel }} accepted samples</small>
+                  </div>
+                  <span class="pill" :class="stage.status === 'complete' ? 'success' : stage.status === 'failed' ? 'error' : ''">{{ stage.status === 'complete' ? 'Done' : stage.status === 'failed' ? 'Stopped' : stage.status === 'running' ? 'Running' : 'Waiting' }}</span>
+                </article>
+              </div>
             </section>
             <aside class="stack"><section class="panel"><h3>This training run</h3><dl class="training-run-summary"><div><dt>Wake word</dt><dd>{{ currentTrainingWord }}</dd></div><div><dt>Trainer</dt><dd>{{ isApple ? 'Apple Silicon · local trainer' : 'NVIDIA · Docker / CUDA' }}</dd></div><div><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} negatives</dd></div><div v-if="trainer.trainingTargets.length"><dt>Requested models</dt><dd>{{ trainer.trainingTargets.join(', ') }}</dd></div><div><dt>Published JSON</dt><dd>Existing versions remain available</dd></div></dl></section><section class="panel"><h3>When it is ready</h3><p class="workspace-note">Validation results, a saved version, and its JSON links appear on the word’s page.</p><div class="row"><span class="pill">Bundle JSON</span><span class="pill">ESPHome JSON with MicroWakeWord</span></div></section></aside>
           </div>
@@ -375,7 +400,7 @@ function showCompletedWord(): void {
             <section v-if="!trainer.training.running && trainer.training.summary?.models?.length" class="training-summary-card">
               <header><div class="summary-mark" :class="trainer.training.summary.tone">{{ trainer.training.summary.tone === 'success' ? '✓' : trainer.training.summary.tone === 'error' ? '×' : '!' }}</div><div><span class="eyebrow">Last completed run</span><h4>{{ trainer.training.summary.wake_word }}</h4><p>{{ trainer.training.summary.message }}<template v-if="trainer.training.summary.completed_at"> · {{ formatTimestamp(trainer.training.summary.completed_at) }}</template></p></div><span class="pill" :class="trainer.training.summary.tone">{{ trainer.training.summary.overall }}</span></header>
               <div class="training-summary-grid">
-                <article v-for="model in trainer.training.summary.models" :key="model.id" :class="model.tone">
+                <article v-for="model in completedRunModels" :key="model.id" :class="model.tone">
                   <header><div><span>{{ model.id.replaceAll('_', ' ') }}</span><strong>{{ model.label }}</strong></div><b>{{ model.rating }}</b></header>
                   <p>{{ model.message }}</p>
                   <div v-if="model.metrics?.length" class="summary-metrics"><span v-for="metric in model.metrics" :key="`${metric.label}-${metric.value}`"><small>{{ metric.label }}</small><strong>{{ metric.value }}</strong></span></div>
@@ -418,14 +443,19 @@ function showCompletedWord(): void {
               <section v-if="manualSelectedEngines.length" class="hard-negative-card">
                 <header class="hard-negative-head"><div class="hard-negative-icon">−</div><div><span class="eyebrow">Optional precision tuning</span><strong>Hard negative training</strong><small>Teach the selected models which similar-sounding phrases must not wake the assistant.</small></div><b>{{ generatedPhraseCount(trainer.generatedNegativePhrases) ? `${generatedPhraseCount(trainer.generatedNegativePhrases)} phrase${generatedPhraseCount(trainer.generatedNegativePhrases) === 1 ? "" : "s"}` : "Optional" }}</b></header>
                 <div class="hard-negative-engines"><span>Applied to</span><i v-for="engine in ['MWW', 'OWW', 'NWW']" :key="engine" :class="{ active: manualSelectedEngines.includes(engine) }">{{ engine }}</i></div>
-                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.generatedNegativePhrases" rows="4" placeholder="hey later&#10;hey waiter&#10;okay tater"></textarea><small>One phrase per line. Each selected engine synthesizes and validates these near-misses alongside reviewed recordings and its broad negative data.</small></label>
+                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.generatedNegativePhrases" rows="4" placeholder="One phrase per line"></textarea><small>One phrase per line. Each selected engine synthesizes and validates these near-misses alongside reviewed recordings and its broad negative data.</small></label>
+                <div v-if="supportsRejectSuggestions(trainer.session.language || trainer.language)" class="row">
+                  <button type="button" :disabled="!(trainer.session.raw_phrase || trainer.phrase).trim() || isBusy('suggest-rejects')" @click="suggestRejectPhrases()">
+                    {{ isBusy('suggest-rejects') ? "Finding sound-alikes…" : "Add sound-alikes" }}
+                  </button>
+                </div>
                 <footer><span>Unchanged phrases reuse their cached audio on later runs.</span><strong>The actual wake phrase is ignored automatically.</strong></footer>
               </section>
             </div>
-            <div class="wizard-actions"><button type="button" @click="trainer.wizardStep = 1">Back to recordings</button><button type="button" class="primary" :disabled="!trainer.session.safe_word || !selectedModelNames.length || trainer.training.running" @click="trainer.wizardStep = 3">Review training<UiIcon name="next" /></button></div>
+            <div class="wizard-actions"><button type="button" @click="trainer.wizardStep = 1">Back to recordings</button><button type="button" class="primary" :disabled="!trainer.session.safe_word || !selectedModelNames.length || trainer.training.running || isBusy('suggest-rejects')" @click="trainer.wizardStep = 3">Review training<UiIcon name="next" /></button></div>
             <details class="workspace-advanced"><summary>Additional training actions</summary><div class="row"><button type="button" class="boundary-button" :disabled="!activeLibraryWord?.boundary_only_ready || trainer.training.running || isBusy('boundary-start')" @click="startBoundaryTraining">{{ isBusy('boundary-start') ? "Starting boundary…" : "Retrain boundary only" }}</button><button v-if="isApple && retryableOpenWakeWord" type="button" :disabled="trainer.training.running || isBusy('oww-retry')" @click="retryOpenWakeWord(String(retryableOpenWakeWord.key || ''))">{{ isBusy('oww-retry') ? "Starting OWW…" : "Retry OWW only" }}</button><button v-if="retryableNanoWakeWord" type="button" :disabled="trainer.training.running || isBusy('nww-revalidate')" @click="revalidateNanoWakeWord(String(retryableNanoWakeWord.id || '').replace('nano_', ''), String(trainer.session.safe_word || ''))">{{ isBusy('nww-revalidate') ? "Checking NWW…" : `Revalidate ${String(retryableNanoWakeWord.label || 'NWW')} candidate` }}</button></div></details>
           </section>
-</template><template v-else><section class="panel"><h3>Ready to train “{{ trainer.phrase }}”</h3><dl class="workspace-summary"><dt>Language</dt><dd>{{ trainer.languages.find(item => item.code === trainer.language)?.label || trainer.language }}</dd><dt>Voice generation</dt><dd>{{ ttsRoute }}</dd><dt>English accent</dt><dd>{{ trainer.englishAccents.find(item => item.code === trainer.englishAccent)?.label || trainer.englishAccent }}</dd><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} reviewed negatives · generated voices included</dd><dt>Models</dt><dd>{{ selectedModelNames.join(', ') }}</dd><dt>Phrases to reject</dt><dd>{{ generatedPhraseCount(trainer.generatedNegativePhrases) }} configured</dd><dt>Your results</dt><dd>Saved validation report, version history, bundle JSON, and ESPHome JSON when MicroWakeWord is included.</dd></dl><p class="workspace-note">Earlier saved versions and their JSON links stay available throughout training.</p><div class="wizard-actions"><button type="button" @click="trainer.wizardStep = 2">Back to models</button><button type="button" class="primary" :disabled="trainer.training.running || isBusy('training-start') || !trainer.session.safe_word" @click="startTraining"><UiIcon name="activity" />Start training</button></div></section></template></template>        <template v-else-if="trainer.activeView === 'auto'">
+</template><template v-else><section class="panel"><h3>Ready to train “{{ trainer.phrase }}”</h3><dl class="workspace-summary"><dt>Language</dt><dd>{{ trainer.languages.find(item => item.code === trainer.language)?.label || trainer.language }}</dd><dt>Voice generation</dt><dd>{{ ttsRoute }}</dd><dt>English accent</dt><dd>{{ trainer.englishAccents.find(item => item.code === trainer.englishAccent)?.label || trainer.englishAccent }}</dd><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} reviewed negatives · generated voices included</dd><dt>Models</dt><dd>{{ selectedModelNames.join(', ') }}</dd><dt>Phrases to reject</dt><dd>{{ generatedPhraseCount(trainer.generatedNegativePhrases) }} configured</dd><dt>Your results</dt><dd>Saved validation report, version history, bundle JSON, and ESPHome JSON when MicroWakeWord is included.</dd></dl><p class="workspace-note">Earlier saved versions and their JSON links stay available throughout training.</p><div class="wizard-actions"><button type="button" @click="trainer.wizardStep = 2">Back to models</button><button type="button" class="primary" :disabled="trainer.training.running || isBusy('training-start') || isBusy('suggest-rejects') || !trainer.session.safe_word" @click="startTraining"><UiIcon name="activity" />Start training</button></div></section></template></template>        <template v-else-if="trainer.activeView === 'auto'">
           <section class="hero auto-hero"><div><span class="eyebrow">False-positive loop</span><h2>Auto Training</h2><p>Transcribe captures, sort negatives, recover close misses, retrain on schedule, and publish through Tater.</p></div><span class="pill hero-pill" :class="autoStatus.tone">{{ autoStatus.text }}</span></section>
           <section class="panel">
             <header class="panel-head"><div class="number">1</div><div><h3>Review rules</h3><p>Conservative local STT keeps uncertain clips in the manual inbox.</p></div></header>
@@ -464,13 +494,18 @@ function showCompletedWord(): void {
               <section v-if="autoSelectedEngines.length" class="hard-negative-card">
                 <header class="hard-negative-head"><div class="hard-negative-icon">−</div><div><span class="eyebrow">Optional precision tuning</span><strong>Hard negative training</strong><small>Keep near-miss protection consistent whenever Auto Training refreshes a model.</small></div><b>{{ generatedPhraseCount(trainer.autoForm.generated_negative_phrases) ? `${generatedPhraseCount(trainer.autoForm.generated_negative_phrases)} phrase${generatedPhraseCount(trainer.autoForm.generated_negative_phrases) === 1 ? "" : "s"}` : "Optional" }}</b></header>
                 <div class="hard-negative-engines"><span>Applied to</span><i v-for="engine in ['MWW', 'OWW', 'NWW']" :key="engine" :class="{ active: autoSelectedEngines.includes(engine) }">{{ engine }}</i></div>
-                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.autoForm.generated_negative_phrases" rows="4" placeholder="hey later&#10;hey waiter&#10;okay tater"></textarea><small>One phrase per line. Saved with the schedule and synthesized for every selected model.</small></label>
+                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.autoForm.generated_negative_phrases" rows="4" placeholder="One phrase per line"></textarea><small>One phrase per line. Saved with the schedule and synthesized for every selected model.</small></label>
+                <div v-if="supportsRejectSuggestions(trainer.autoForm.language)" class="row">
+                  <button type="button" :disabled="!(trainer.autoForm.wake_phrase).trim() || isBusy('suggest-scheduled-rejects')" @click="suggestRejectPhrases({ scheduled: true })">
+                    {{ isBusy('suggest-scheduled-rejects') ? "Finding sound-alikes…" : "Add sound-alikes" }}
+                  </button>
+                </div>
                 <footer><span>Reviewed false wakes still receive the strongest model weight.</span><strong>The actual wake phrase is ignored automatically.</strong></footer>
               </section>
             </div>
             <section v-if="!trainer.training.running && trainer.training.summary?.models?.length" class="training-summary-card">
               <header><div class="summary-mark" :class="trainer.training.summary.tone">{{ trainer.training.summary.tone === 'success' ? '✓' : trainer.training.summary.tone === 'error' ? '×' : '!' }}</div><div><span class="eyebrow">Last completed run</span><h4>{{ trainer.training.summary.wake_word }}</h4><p>{{ trainer.training.summary.message }}<template v-if="trainer.training.summary.completed_at"> · {{ formatTimestamp(trainer.training.summary.completed_at) }}</template></p></div><span class="pill" :class="trainer.training.summary.tone">{{ trainer.training.summary.overall }}</span></header>
-              <div class="training-summary-grid"><article v-for="model in trainer.training.summary.models" :key="`auto-${model.id}`" :class="model.tone"><header><div><span>{{ model.id.replaceAll('_', ' ') }}</span><strong>{{ model.label }}</strong></div><b>{{ model.rating }}</b></header><p>{{ model.message }}</p><div v-if="model.metrics?.length" class="summary-metrics"><span v-for="metric in model.metrics" :key="`${metric.label}-${metric.value}`"><small>{{ metric.label }}</small><strong>{{ metric.value }}</strong></span></div></article></div>
+              <div class="training-summary-grid"><article v-for="model in completedRunModels" :key="`auto-${model.id}`" :class="model.tone"><header><div><span>{{ model.id.replaceAll('_', ' ') }}</span><strong>{{ model.label }}</strong></div><b>{{ model.rating }}</b></header><p>{{ model.message }}</p><div v-if="model.metrics?.length" class="summary-metrics"><span v-for="metric in model.metrics" :key="`${metric.label}-${metric.value}`"><small>{{ metric.label }}</small><strong>{{ metric.value }}</strong></span></div></article></div>
             </section>
             <div class="stats"><article><span>Pending negatives</span><strong>{{ Number(autoState.pending_negative_count || 0) }}</strong></article><article><span>Next check</span><strong class="format-value">{{ autoState.next_run_at ? formatTimestamp(autoState.next_run_at) : "Manual" }}</strong></article><article><span>Last training</span><strong class="format-value">{{ autoState.last_train_finished_at ? formatTimestamp(autoState.last_train_finished_at) : "Never" }}</strong></article></div>
           </section>

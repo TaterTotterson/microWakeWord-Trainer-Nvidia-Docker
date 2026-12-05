@@ -10,12 +10,12 @@ into an optional worker for `TaterTotterson/Tater-Wake-Words`. It is off by defa
 3. Choose a worker name, finish **Pocket setup**, and select **Enable worker**.
    Community training always uses Qwen + Pocket + Piper, 50,000 samples, and the
    balanced 50% child / 10% teen / 40% adult English voice mix. The TTS mode is
-   fixed for V10 on both trainers; saved lighter modes migrate automatically and
+   fixed for V11 on both trainers; saved lighter modes migrate automatically and
    API or environment overrides cannot select a different mode.
 
 The worker trains MWW, OWW, NanoWakeWord CNN/GRU, and the wake-boundary model using
-the app's normal training pipeline and quality gates. It publishes validated V10
-packages, updates the catalog, and completes the GitHub request. It shares the
+the app's normal training pipeline and quality gates. It publishes validated V11
+packages with an on-device verifier profile when available, updates the catalog, and completes the GitHub request. It shares the
 existing watcher's atomic claim tags and renewable leases, so Mac shell watchers
 and built-in Mac/NVIDIA workers can use the same queue. Each installation keeps a
 unique worker identity even when several machines use one GitHub account.

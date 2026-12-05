@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -62,6 +63,34 @@ class LiveUiTests(unittest.IsolatedAsyncioTestCase):
                 result = await trainer.live_ui_response(request, AsyncMock(return_value=response))
                 self.assertEqual(trainer._UI_LIVE_REVISION > revision, changed)
                 self.assertEqual(result.headers["cache-control"], "no-store")
+
+    def test_index_changes_asset_urls_when_bundle_contents_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            static = Path(directory)
+            (static / "index.html").write_text(
+                '<link href="/static/ui/trainer-ui.css"><script src="/static/ui/trainer-ui.js"></script>',
+                encoding="utf-8",
+            )
+            assets = static / "ui"
+            assets.mkdir()
+            (assets / "trainer-ui.css").write_bytes(b"body {}")
+            javascript = assets / "trainer-ui.js"
+            javascript.write_bytes(b"const a = 1;")
+            original = javascript.stat()
+
+            with patch.object(trainer, "STATIC_DIR", static):
+                before = trainer.index()
+                javascript.write_bytes(b"const a = 2;")
+                os.utime(javascript, ns=(original.st_atime_ns, original.st_mtime_ns))
+                after = trainer.index()
+
+        self.assertIn("no-store", before.headers["cache-control"])
+        first_urls = re.findall(rb'"/static/ui/trainer-ui\.(?:css|js)\?v=[0-9a-f]{16}"', before.body)
+        next_urls = re.findall(rb'"/static/ui/trainer-ui\.(?:css|js)\?v=[0-9a-f]{16}"', after.body)
+        self.assertEqual(len(first_urls), 2)
+        self.assertEqual(len(next_urls), 2)
+        self.assertEqual(first_urls[0], next_urls[0])
+        self.assertNotEqual(first_urls[1], next_urls[1])
 
     async def test_versioned_downloads_keep_immutable_cache_headers(self):
         response = JSONResponse({}, headers={"Cache-Control": "public, max-age=31536000, immutable"})
