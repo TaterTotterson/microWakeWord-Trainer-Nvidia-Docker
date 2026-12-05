@@ -210,7 +210,10 @@ The Tater name and logo are governed by the [Tater Trademark Policy](TRADEMARKS.
 
 ## Community training worker
 
-Open **More → Community training** to connect GitHub and help train requested
-wake words. Includes progress, contribution history, pause/stop controls, and
-cleanup of isolated community jobs while keeping shared downloads and personal
-wake words. See [Community training](docs/community-training.md).
+Community training requires **collaborator write access** to
+[Tater Wake Words](https://github.com/TaterTotterson/Tater-Wake-Words). To contribute
+training time, [open an issue to request access](https://github.com/TaterTotterson/Tater-Wake-Words/issues/new).
+
+Once you have access, open **More → Community training** to connect GitHub and
+help train requested wake words. See [Community training](docs/community-training.md)
+for setup and worker controls.
