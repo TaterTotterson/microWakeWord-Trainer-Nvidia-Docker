@@ -1,4 +1,4 @@
-//#region node_modules/@vue/shared/dist/shared.esm-bundler.js
+//#region ../../../../Volumes/TaterSpeed/Taters/microWakeWord-Trainer-Nvidia-Docker/frontend/node_modules/@vue/shared/dist/shared.esm-bundler.js
 // @__NO_SIDE_EFFECTS__
 function e(e) {
 	let t = /* @__PURE__ */ Object.create(null);
@@ -870,7 +870,7 @@ function an(e, t = Infinity, n) {
 	return e;
 }
 //#endregion
-//#region node_modules/@vue/runtime-core/dist/runtime-core.esm-bundler.js
+//#region ../../../../Volumes/TaterSpeed/Taters/microWakeWord-Trainer-Nvidia-Docker/frontend/node_modules/@vue/runtime-core/dist/runtime-core.esm-bundler.js
 function on(e, t, n, r) {
 	try {
 		return r ? e(...r) : e();
@@ -5762,7 +5762,7 @@ var wu = {
 				height: "56"
 			})]), H("div", null, [_[75] ||= H("h1", null, "Wake Word Trainer", -1), H("div", uf, [
 				H("span", null, A("NVIDIA · Docker / CUDA"), 1),
-				H("small", null, A("v49")),
+				H("small", null, A("v49.1")),
 				H("small", { title: F(Y).liveState === "live" ? "Updates arrive automatically" : "Updates retry automatically when the connection returns" }, A({
 					live: "Live",
 					connecting: "Connecting…",

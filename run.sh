@@ -38,8 +38,6 @@ install_ui_deps() {
     "onnx-asr[hub]>=0.12.0" \
     "nvidia-cublas-cu12" \
     "nvidia-cudnn-cu12==9.*"
-  ${PIP} uninstall -y onnxruntime
-  ${PIP} install "onnxruntime-gpu[cuda,cudnn]<1.27"
 }
 
 # -----------------------------
@@ -94,7 +92,6 @@ minimum = {
 present = (
     "torch",
     "nvidia-cublas-cu12",
-    "onnxruntime-gpu",
 )
 
 for package, expected in exact.items():
@@ -105,14 +102,45 @@ for package, minimum_version in minimum.items():
         raise SystemExit(1)
 for package in present:
     md.version(package)
-
-import onnxruntime as ort
-if "CUDAExecutionProvider" not in ort.get_available_providers():
-    raise SystemExit(1)
 PY
   then
     echo "UI dependencies missing or stale; installing recorder dependencies"
     install_ui_deps
+  fi
+fi
+
+# The CPU and GPU distributions install into the same Python package.
+check_recorder_onnxruntime() {
+  "${PY}" - <<'ORT_CHECK'
+from importlib.metadata import PackageNotFoundError, version
+
+try:
+    version("onnxruntime")
+except PackageNotFoundError:
+    pass
+else:
+    raise RuntimeError("The CPU ONNX Runtime overlaps the GPU installation")
+
+version("onnxruntime-gpu")
+
+import onnxruntime as ort
+
+# Silero speech QA calls this before creating its inference session.
+ort.SessionOptions()
+if "CUDAExecutionProvider" not in ort.get_available_providers():
+    raise RuntimeError("ONNX Runtime is missing its CUDA provider")
+ORT_CHECK
+}
+
+if ! check_recorder_onnxruntime >/dev/null 2>&1; then
+  echo "Installing or repairing recorder ONNX Runtime"
+  # Removing the GPU install record ensures pip restores the shared files
+  # even when that wheel version is already registered in the persistent venv.
+  "${PY}" -m pip uninstall -y onnxruntime onnxruntime-gpu
+  "${PY}" -m pip install "onnxruntime-gpu[cuda,cudnn]<1.27"
+  if ! check_recorder_onnxruntime; then
+    echo "Recorder ONNX Runtime self-check failed after repair; see the error above." >&2
+    exit 1
   fi
 fi
 
