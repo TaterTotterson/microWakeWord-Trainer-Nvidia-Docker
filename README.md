@@ -16,23 +16,21 @@
 # Wake Word Trainer for NVIDIA
 
 Train custom **MicroWakeWord**, **openWakeWord**, and **NanoWakeWord CNN/GRU**
-models with an NVIDIA GPU in Docker, with a per-word **wake-boundary model**
-for compatible satellites. Use the guided UI to add recordings, train, compare
-versions, and copy the JSON links for your devices.
+models with an NVIDIA GPU in Docker. Use the guided UI to add recordings, train,
+compare versions, and copy the JSON links for your devices.
 
-## Release 49
+## Wake verifier and boundary model
 
-English microWakeWord training now produces an on-device wake verifier for compatible satellites. The Trainer also suggests phrases to reject, shows verifier results for saved versions, and adds tools to remove saved words and versions. See [what changed](WHATS_NEW.md) for all updates and fixes.
+Include **MicroWakeWord (MWW)** in a full training run to train these companion models:
 
-For personal wake-word training, choose **Piper + Pocket · lightweight cloning** for reference cloning without Qwen, **Qwen + Pocket + Piper** for all three providers, or **Piper only** for the legacy route. Both cloning modes preserve the balanced English child/teen/adult voice mix.
+- **On-device wake verifier (English):** checks detected wakes to help reject
+  noise and similar-sounding phrases.
+- **Wake-boundary model:** finds where the wake phrase ends to preserve commands
+  spoken immediately after it.
 
-See [TTS worker recovery](docs/tts-recovery.md) for retry behavior and limits. Existing completed sample caches remain valid. V11 community training continues to use the fixed Qwen + Pocket + Piper setup.
-
-### On-device wake verifier
-
-Training an English microWakeWord model also fits a room verifier profile. The Trainer builds sound-alikes for the phrase and reuses approved wake and false-wake recordings when available. It replays matched wake and rival clips through the new detector under the same room and background conditions. The verifier learns which competing pronunciations to score from detector triggers in the training split. It checks that cutoff on separate voices and rooms, including extra loud-room tests for voices labeled as young children. Generated recordings can be used on their own.
-
-The wake bundle contains an optional `wake_verifier` entry for a compact `.verifier.json` profile tied to the microWakeWord model checksum. The Trainer chooses the strongest cutoff that keeps at least 90% of genuine wakes in calibration. The results show a quality rating and the number of genuine wakes kept and false wakes blocked on held-out clips. Using the verifier requires a Tater or Home Assistant bridge version that supports this bundle entry and satellite firmware that supports the shared acoustic model.
+Both are included in **Tater bundle JSON** for compatible satellites. Once your
+satellite reports its on-device verifier is active, you can disable **offloaded
+STT wake checks** in Tater or the Home Assistant bridge.
 
 ## Use your models with Tater or Home Assistant
 
