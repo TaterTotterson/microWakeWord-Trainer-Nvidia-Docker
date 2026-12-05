@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from tts_config import (
     ENGINE_MOSS,
@@ -12,12 +15,33 @@ from tts_config import (
     engines_for_language,
     language_for_engine,
     normalize_english_accent,
+    normalize_reject_phrases,
+    watcher_reject_phrases,
     normalize_tts_mode,
     quality_for_engines,
 )
 
 
 class TtsConfigTests(unittest.TestCase):
+    def test_reject_phrase_limit_excludes_target_and_duplicates(self):
+        saved = ["Hey Later", "hey  later", "hey tater", "day tater", "Ray Tater", "okay tater"]
+        self.assertEqual(normalize_reject_phrases(saved, target_phrase="Hey Tater"),
+                         ["Hey Later", "day tater", "Ray Tater"])
+
+    def test_watcher_caps_legacy_saved_rejects_for_companion_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            root = data_dir / "work" / "generated_negative_samples"
+            root.mkdir(parents=True)
+            (root / ".generation_manifest.json").write_text(json.dumps({
+                "signature": {
+                    "target_phrase": "hey tater",
+                    "phrases": ["hey later", "hey gator", "day tater", "hey waiter", "ray tater"],
+                }
+            }))
+            self.assertEqual(watcher_reject_phrases(data_dir, "Hey Tater", {"MWW_AUTO_REJECT_PHRASES": "1"}),
+                             ["hey later", "hey gator", "day tater"])
+
     def test_recommended_languages_use_all_modern_engines(self) -> None:
         self.assertEqual(
             engines_for_language("en", "hybrid"),

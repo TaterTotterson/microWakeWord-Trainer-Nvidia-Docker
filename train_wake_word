@@ -203,6 +203,7 @@ if [[ "${MWW_AUTO_REJECT_PHRASES:-0}" == "1" ]]; then
 fi
 python -u "${CLIDIR}/generate_negative_tts.py" \
     --phrases-json="$reject_phrases_json" \
+    --configured-phrases \
     --target-phrase="${WAKE_WORD}" \
     --root-dir="${DATA_DIR}/work/generated_negative_samples" \
     --generator-script="${CLIDIR}/tts_generate_samples.py" \

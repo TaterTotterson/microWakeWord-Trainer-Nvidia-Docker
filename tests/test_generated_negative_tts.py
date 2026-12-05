@@ -20,6 +20,13 @@ def load_module():
 
 
 class GeneratedNegativeTtsTests(unittest.TestCase):
+    def test_configured_phrase_limit_keeps_first_three_distinct_entries(self):
+        module = load_module()
+        raw = json.dumps(["hey later", "hey tater", "Hey Later", "ray tater", "okay tater", "day tater"])
+        self.assertEqual(module.parse_phrases(raw, "hey tater", limit=module.MAX_REJECT_PHRASES),
+                         ["hey later", "okay tater", "ray tater"])
+        self.assertEqual(len(module.parse_phrases(raw, "hey tater")), 4)
+
     def test_builds_deduplicated_cache_and_excludes_target_phrase(self):
         module = load_module()
         module.MAX_TOTAL_SAMPLES = 8

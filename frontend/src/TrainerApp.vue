@@ -12,7 +12,7 @@ import {
   isBusy, itemAudioUrl, macDataFolderPickerAvailable, negativeCount, notify, personalCount, previewPhrase, refreshAuto,
   refreshCaptured, refreshManagedData, refreshSamples, refreshWakeWordLibrary, refreshWakeWords, removeSample, revertSample, reviewCaptured,
   retryOpenWakeWord, revalidateNanoWakeWord, runAutoAction, saveAuto, selectFiles, selectedSamples, startBoundaryTraining, startSession, startTraining, stopSession, sttEngines,
-  suggestRejectPhrases, supportsRejectSuggestions,
+  generatedPhraseCount, MAX_REJECT_PHRASES, suggestRejectPhrases, supportsRejectSuggestions,
   trainer, ttsRoute, unlinkTater, uploadSelectedFiles, chooseDataDirectory, useSavedWord,
 } from "./trainerStore";
 import type { AudioItem, ManagedDataItem, SampleBucket, ViewName, WakeWordLibraryItem } from "./types";
@@ -21,6 +21,8 @@ const uploadInput = ref<HTMLInputElement | null>(null);
 const consoleLog = ref<HTMLElement | null>(null);
 const trainingLogDialog = ref<HTMLDialogElement | null>(null);
 const pipeline = computed(() => trainer.trainingOverview);
+const manualRejectCount = computed(() => generatedPhraseCount(trainer.generatedNegativePhrases, trainer.session.raw_phrase || trainer.phrase));
+const autoRejectCount = computed(() => generatedPhraseCount(trainer.autoForm.generated_negative_phrases, trainer.autoForm.wake_phrase));
 const acceptedSpeech = computed(() => {
   const speech = pipeline.value?.speech;
   if (!speech || !(speech.target || speech.accepted)) return null;
@@ -243,14 +245,6 @@ function toggleAutoNano(): void {
     trainer.autoForm.train_nanowakeword_cnn = true;
   }
 }
-function generatedPhraseCount(value: string): number {
-  return new Set(
-    String(value || "")
-      .split(/[\n,]+/)
-      .map((phrase) => phrase.trim().toLocaleLowerCase())
-      .filter(Boolean),
-  ).size;
-}
 function openLink(): void {
   linkUrl.value = trainer.autoForm.tater_url || "http://127.0.0.1:8501";
   linkCode.value = "";
@@ -441,11 +435,11 @@ function showCompletedWord(): void {
                 </div>
               </div>
               <section v-if="manualSelectedEngines.length" class="hard-negative-card">
-                <header class="hard-negative-head"><div class="hard-negative-icon">−</div><div><span class="eyebrow">Optional precision tuning</span><strong>Hard negative training</strong><small>Teach the selected models which similar-sounding phrases must not wake the assistant.</small></div><b>{{ generatedPhraseCount(trainer.generatedNegativePhrases) ? `${generatedPhraseCount(trainer.generatedNegativePhrases)} phrase${generatedPhraseCount(trainer.generatedNegativePhrases) === 1 ? "" : "s"}` : "Optional" }}</b></header>
+                <header class="hard-negative-head"><div class="hard-negative-icon">−</div><div><span class="eyebrow">Optional precision tuning</span><strong>Hard negative training</strong><small>Teach the selected models which similar-sounding phrases must not wake the assistant.</small></div><b>{{ manualRejectCount }} / {{ MAX_REJECT_PHRASES }} phrases</b></header>
                 <div class="hard-negative-engines"><span>Applied to</span><i v-for="engine in ['MWW', 'OWW', 'NWW']" :key="engine" :class="{ active: manualSelectedEngines.includes(engine) }">{{ engine }}</i></div>
-                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.generatedNegativePhrases" rows="4" placeholder="One phrase per line"></textarea><small>One phrase per line. Each selected engine synthesizes and validates these near-misses alongside reviewed recordings and its broad negative data.</small></label>
+                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.generatedNegativePhrases" rows="3" placeholder="One phrase per line" :aria-invalid="manualRejectCount > MAX_REJECT_PHRASES"></textarea><small v-if="manualRejectCount > MAX_REJECT_PHRASES" role="alert">Choose up to {{ MAX_REJECT_PHRASES }} phrases to reject.</small><small v-else>Up to {{ MAX_REJECT_PHRASES }} phrases, one per line. Each selected engine synthesizes and validates these near-misses alongside reviewed recordings.</small></label>
                 <div v-if="supportsRejectSuggestions(trainer.session.language || trainer.language)" class="row">
-                  <button type="button" :disabled="!(trainer.session.raw_phrase || trainer.phrase).trim() || isBusy('suggest-rejects')" @click="suggestRejectPhrases()">
+                  <button type="button" :disabled="!(trainer.session.raw_phrase || trainer.phrase).trim() || manualRejectCount >= MAX_REJECT_PHRASES || isBusy('suggest-rejects')" @click="suggestRejectPhrases()">
                     {{ isBusy('suggest-rejects') ? "Finding sound-alikes…" : "Add sound-alikes" }}
                   </button>
                 </div>
@@ -455,7 +449,7 @@ function showCompletedWord(): void {
             <div class="wizard-actions"><button type="button" @click="trainer.wizardStep = 1">Back to recordings</button><button type="button" class="primary" :disabled="!trainer.session.safe_word || !selectedModelNames.length || trainer.training.running || isBusy('suggest-rejects')" @click="trainer.wizardStep = 3">Review training<UiIcon name="next" /></button></div>
             <details class="workspace-advanced"><summary>Additional training actions</summary><div class="row"><button type="button" class="boundary-button" :disabled="!activeLibraryWord?.boundary_only_ready || trainer.training.running || isBusy('boundary-start')" @click="startBoundaryTraining">{{ isBusy('boundary-start') ? "Starting boundary…" : "Retrain boundary only" }}</button><button v-if="isApple && retryableOpenWakeWord" type="button" :disabled="trainer.training.running || isBusy('oww-retry')" @click="retryOpenWakeWord(String(retryableOpenWakeWord.key || ''))">{{ isBusy('oww-retry') ? "Starting OWW…" : "Retry OWW only" }}</button><button v-if="retryableNanoWakeWord" type="button" :disabled="trainer.training.running || isBusy('nww-revalidate')" @click="revalidateNanoWakeWord(String(retryableNanoWakeWord.id || '').replace('nano_', ''), String(trainer.session.safe_word || ''))">{{ isBusy('nww-revalidate') ? "Checking NWW…" : `Revalidate ${String(retryableNanoWakeWord.label || 'NWW')} candidate` }}</button></div></details>
           </section>
-</template><template v-else><section class="panel"><h3>Ready to train “{{ trainer.phrase }}”</h3><dl class="workspace-summary"><dt>Language</dt><dd>{{ trainer.languages.find(item => item.code === trainer.language)?.label || trainer.language }}</dd><dt>Voice generation</dt><dd>{{ ttsRoute }}</dd><dt>English accent</dt><dd>{{ trainer.englishAccents.find(item => item.code === trainer.englishAccent)?.label || trainer.englishAccent }}</dd><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} reviewed negatives · generated voices included</dd><dt>Models</dt><dd>{{ selectedModelNames.join(', ') }}</dd><dt>Phrases to reject</dt><dd>{{ generatedPhraseCount(trainer.generatedNegativePhrases) }} configured</dd><dt>Your results</dt><dd>Saved validation report, version history, bundle JSON, and ESPHome JSON when MicroWakeWord is included.</dd></dl><p class="workspace-note">Earlier saved versions and their JSON links stay available throughout training.</p><div class="wizard-actions"><button type="button" @click="trainer.wizardStep = 2">Back to models</button><button type="button" class="primary" :disabled="trainer.training.running || isBusy('training-start') || isBusy('suggest-rejects') || !trainer.session.safe_word" @click="startTraining"><UiIcon name="activity" />Start training</button></div></section></template></template>        <template v-else-if="trainer.activeView === 'auto'">
+</template><template v-else><section class="panel"><h3>Ready to train “{{ trainer.phrase }}”</h3><dl class="workspace-summary"><dt>Language</dt><dd>{{ trainer.languages.find(item => item.code === trainer.language)?.label || trainer.language }}</dd><dt>Voice generation</dt><dd>{{ ttsRoute }}</dd><dt>English accent</dt><dd>{{ trainer.englishAccents.find(item => item.code === trainer.englishAccent)?.label || trainer.englishAccent }}</dd><dt>Recordings</dt><dd>{{ personalCount }} personal · {{ negativeCount }} reviewed negatives · generated voices included</dd><dt>Models</dt><dd>{{ selectedModelNames.join(', ') }}</dd><dt>Phrases to reject</dt><dd>{{ manualRejectCount }} of {{ MAX_REJECT_PHRASES }} configured</dd><dt>Your results</dt><dd>Saved validation report, version history, bundle JSON, and ESPHome JSON when MicroWakeWord is included.</dd></dl><p class="workspace-note">Earlier saved versions and their JSON links stay available throughout training.</p><div class="wizard-actions"><button type="button" @click="trainer.wizardStep = 2">Back to models</button><button type="button" class="primary" :disabled="trainer.training.running || isBusy('training-start') || isBusy('suggest-rejects') || !trainer.session.safe_word || manualRejectCount > MAX_REJECT_PHRASES" @click="startTraining"><UiIcon name="activity" />Start training</button></div></section></template></template>        <template v-else-if="trainer.activeView === 'auto'">
           <section class="hero auto-hero"><div><span class="eyebrow">False-positive loop</span><h2>Auto Training</h2><p>Transcribe captures, sort negatives, recover close misses, retrain on schedule, and publish through Tater.</p></div><span class="pill hero-pill" :class="autoStatus.tone">{{ autoStatus.text }}</span></section>
           <section class="panel">
             <header class="panel-head"><div class="number">1</div><div><h3>Review rules</h3><p>Conservative local STT keeps uncertain clips in the manual inbox.</p></div></header>
@@ -492,11 +486,11 @@ function showCompletedWord(): void {
                 </div>
               </div>
               <section v-if="autoSelectedEngines.length" class="hard-negative-card">
-                <header class="hard-negative-head"><div class="hard-negative-icon">−</div><div><span class="eyebrow">Optional precision tuning</span><strong>Hard negative training</strong><small>Keep near-miss protection consistent whenever Auto Training refreshes a model.</small></div><b>{{ generatedPhraseCount(trainer.autoForm.generated_negative_phrases) ? `${generatedPhraseCount(trainer.autoForm.generated_negative_phrases)} phrase${generatedPhraseCount(trainer.autoForm.generated_negative_phrases) === 1 ? "" : "s"}` : "Optional" }}</b></header>
+                <header class="hard-negative-head"><div class="hard-negative-icon">−</div><div><span class="eyebrow">Optional precision tuning</span><strong>Hard negative training</strong><small>Keep near-miss protection consistent whenever Auto Training refreshes a model.</small></div><b>{{ autoRejectCount }} / {{ MAX_REJECT_PHRASES }} phrases</b></header>
                 <div class="hard-negative-engines"><span>Applied to</span><i v-for="engine in ['MWW', 'OWW', 'NWW']" :key="engine" :class="{ active: autoSelectedEngines.includes(engine) }">{{ engine }}</i></div>
-                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.autoForm.generated_negative_phrases" rows="4" placeholder="One phrase per line"></textarea><small>One phrase per line. Saved with the schedule and synthesized for every selected model.</small></label>
+                <label class="field"><span>Phrases to reject</span><textarea v-model="trainer.autoForm.generated_negative_phrases" rows="3" placeholder="One phrase per line" :aria-invalid="autoRejectCount > MAX_REJECT_PHRASES"></textarea><small v-if="autoRejectCount > MAX_REJECT_PHRASES" role="alert">Choose up to {{ MAX_REJECT_PHRASES }} phrases to reject.</small><small v-else>Up to {{ MAX_REJECT_PHRASES }} phrases, one per line. Saved with the schedule and synthesized for every selected model.</small></label>
                 <div v-if="supportsRejectSuggestions(trainer.autoForm.language)" class="row">
-                  <button type="button" :disabled="!(trainer.autoForm.wake_phrase).trim() || isBusy('suggest-scheduled-rejects')" @click="suggestRejectPhrases({ scheduled: true })">
+                  <button type="button" :disabled="!(trainer.autoForm.wake_phrase).trim() || autoRejectCount >= MAX_REJECT_PHRASES || isBusy('suggest-scheduled-rejects')" @click="suggestRejectPhrases({ scheduled: true })">
                     {{ isBusy('suggest-scheduled-rejects') ? "Finding sound-alikes…" : "Add sound-alikes" }}
                   </button>
                 </div>
@@ -515,7 +509,7 @@ function showCompletedWord(): void {
             <div class="link-row"><span class="pill" :class="autoLinked ? 'success' : ''">{{ autoLinked ? `Linked${trainer.auto.trainer_link?.tater_name ? ` · ${trainer.auto.trainer_link.tater_name}` : ''}` : "Not linked · optional" }}</span><button type="button" class="button primary" :disabled="isBusy('auto')" @click="openLink">{{ autoLinked ? "Relink Tater" : "Link Tater" }}</button><button v-if="autoLinked" type="button" class="button danger" :disabled="isBusy('auto')" @click="unlinkTater">Unlink</button></div>
             <div class="toggle-list compact"><label><input v-model="trainer.autoForm.notify_satellites" type="checkbox" /><span><strong>Activate after successful training</strong><small>Tater applies the new word globally.</small></span></label></div>
           </section>
-          <section class="panel action-panel"><div class="action-grid"><button type="button" class="button primary" :disabled="isBusy('auto')" @click="saveAuto">Save Auto Training</button><button type="button" :disabled="isBusy('auto')" @click="runAutoAction('review_now')">Review inbox now</button><button type="button" :disabled="isBusy('auto') || trainer.training.running" @click="runAutoAction('train_now')">Train now</button><button type="button" :disabled="isBusy('auto') || !autoLinked" @click="runAutoAction('notify_now')">Publish current word</button></div><p class="audit">{{ autoAudit }}</p></section>
+          <section class="panel action-panel"><div class="action-grid"><button type="button" class="button primary" :disabled="isBusy('auto') || autoRejectCount > MAX_REJECT_PHRASES" @click="saveAuto">Save Auto Training</button><button type="button" :disabled="isBusy('auto')" @click="runAutoAction('review_now')">Review inbox now</button><button type="button" :disabled="isBusy('auto') || trainer.training.running" @click="runAutoAction('train_now')">Train now</button><button type="button" :disabled="isBusy('auto') || !autoLinked" @click="runAutoAction('notify_now')">Publish current word</button></div><p class="audit">{{ autoAudit }}</p></section>
         </template>
         <template v-else-if="trainer.activeView === 'captured'">
           <section class="hero capture-hero"><div><span class="eyebrow">Capture review</span><h2>Captured Audio</h2><p>Listen to clips from your satellites and turn every real-world event into a better model.</p></div><span class="pill hero-pill" :class="trainer.captured.captured_count ? 'warning' : ''">{{ trainer.captured.captured_count ? `${trainer.captured.captured_count} waiting` : "Inbox idle" }}</span></section>

@@ -135,6 +135,24 @@ class AutoTrainTests(unittest.TestCase):
         )
         return audio_path
 
+    def test_train_and_schedule_reject_more_than_three_phrases(self):
+        phrases = ["hey later", "day tater", "hey gator", "okay tater"]
+        with patch.dict(trainer.STATE, {
+            "safe_word": "hey_tater", "raw_phrase": "hey tater", "training": {"running": False},
+        }):
+            response = trainer.train_now({"generated_negative_phrases": phrases, "allow_no_personal": True})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("up to 3 phrases", json.loads(response.body)["error"])
+        response = trainer.update_auto_train({"generated_negative_phrases": phrases})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("up to 3 phrases", json.loads(response.body)["error"])
+
+        config = trainer._normalize_auto_train_config({
+            "wake_phrase": "hey tater",
+            "generated_negative_phrases": ["Hey Tater", *phrases],
+        })
+        self.assertEqual(config["generated_negative_phrases"], phrases[:3])
+
     def test_auto_training_requires_at_least_one_model(self):
         response = trainer.update_auto_train(
             {

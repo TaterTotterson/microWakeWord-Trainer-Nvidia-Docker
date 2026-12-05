@@ -262,7 +262,7 @@ test("reject suggestions fill once, preserve edits, and keep drafts scoped to th
   const { backend, calls, store } = await setup(t);
   const { trainer, suggestRejectPhrases } = store;
   await suggestRejectPhrases({ automatic: true });
-  assert.equal(trainer.generatedNegativePhrases, backend.rejectSuggestions.join("\n"));
+  assert.equal(trainer.generatedNegativePhrases, backend.rejectSuggestions.slice(0, 3).join("\n"));
 
   trainer.generatedNegativePhrases = "Okay Waiter\nDay Tater";
   await suggestRejectPhrases({ automatic: true });
@@ -271,7 +271,7 @@ test("reject suggestions fill once, preserve edits, and keep drafts scoped to th
 
   await suggestRejectPhrases();
   assert.equal(trainer.generatedNegativePhrases,
-    "Okay Waiter\nDay Tater\nray tater\nhey gator\nhey later\nhey tailor");
+    "Okay Waiter\nDay Tater\nray tater");
   const firstDraft = trainer.generatedNegativePhrases;
   trainer.session = { ...trainer.session, raw_phrase: "Hello Orbit" };
   backend.rejectSuggestions = ["hello orchid"];
@@ -281,6 +281,19 @@ test("reject suggestions fill once, preserve edits, and keep drafts scoped to th
   trainer.session = { ...trainer.session, raw_phrase: "hey tater" };
   await suggestRejectPhrases({ automatic: true });
   assert.equal(trainer.generatedNegativePhrases, firstDraft);
+});
+
+
+test("training and schedule save block a fourth reject phrase", async t => {
+  const { store, calls } = await setup(t);
+  const overLimit = "hey later\nhey gator\nray tater\nday tater";
+  store.trainer.generatedNegativePhrases = overLimit;
+  await store.startTraining();
+  assert.equal(calls.some(call => call.path === "/api/train"), false);
+
+  store.trainer.autoForm.generated_negative_phrases = overLimit;
+  await store.saveAuto();
+  assert.equal(calls.some(call => call.path === "/api/auto_train" && call.options?.method === "PUT"), false);
 });
 
 

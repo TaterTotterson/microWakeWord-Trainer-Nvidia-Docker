@@ -499,10 +499,10 @@ class RoomVerifierTrainingTests(unittest.TestCase):
         with patch("room_verifier.Pronunciations", return_value=phonemizer):
             with patch("room_verifier.confusables", return_value=[*same_opening, "day tater", "ray tater"]):
                 choices = suggest_reject_phrases("Hey Tater")
-                self.assertEqual(len(choices), 5)
-                self.assertEqual(set(choices).intersection({"day tater", "ray tater"}), {"day tater", "ray tater"})
+                self.assertEqual(len(choices), 3)
+                self.assertTrue(set(choices).intersection({"day tater", "ray tater"}))
             with patch("room_verifier.confusables", return_value=[*same_opening, "good morning tater"]):
-                self.assertEqual(suggest_reject_phrases("Hey Tater"), same_opening)
+                self.assertEqual(suggest_reject_phrases("Hey Tater"), same_opening[:3])
         self.assertEqual(suggest_reject_phrases("Bon matin", "fr"), [])
 
     def test_profile_publication_requires_exact_detector_and_uses_verified_asset(self):

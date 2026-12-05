@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from tts_config import watcher_reject_phrases
+from tts_config import normalize_reject_phrases, watcher_reject_phrases
 from wake_bundle import (
     BUNDLE_SUFFIX,
     bundle_catalog_fields as canonical_bundle_catalog_fields,
@@ -236,7 +236,10 @@ def prepare_openwakeword_stage(
         generated = str(Path(generated_positive_dir).resolve())
         env["OWW_POSITIVE_TTS_DIR"] = generated
         cmd.extend(["--positive-tts-dir", generated])
-    reject_phrases = generated_negative_phrases or watcher_reject_phrases(Path(data_dir), phrase, base_env)
+    reject_phrases = normalize_reject_phrases(
+        generated_negative_phrases or watcher_reject_phrases(Path(data_dir), phrase, base_env),
+        target_phrase=phrase,
+    )
     for value in reject_phrases:
         if str(value).strip():
             cmd.extend(["--custom-negative-phrase", str(value).strip()])

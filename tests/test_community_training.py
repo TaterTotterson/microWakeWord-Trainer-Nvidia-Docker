@@ -316,7 +316,7 @@ class CommunityTests(unittest.TestCase):
                 self.assertEqual(os.environ["REC_VENV_DIR"], sys.prefix)
         generate.assert_called_once_with("hey tater", "en")
         options = server._run_training_background.call_args.kwargs
-        self.assertEqual(options["generated_negative_phrases"], suggestions)
+        self.assertEqual(options["generated_negative_phrases"], suggestions[:3])
         self.assertEqual(options["tts_mode"], "hybrid")
         self.assertTrue(all(options[name] for name in ("train_microwakeword", "train_openwakeword", "train_nanowakeword_cnn", "train_nanowakeword_gru")))
 

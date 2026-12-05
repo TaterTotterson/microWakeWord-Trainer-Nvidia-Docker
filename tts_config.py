@@ -8,6 +8,7 @@ large model environments have been installed.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -23,6 +24,7 @@ TTS_MODES = (TTS_MODE_PIPER_POCKET, TTS_MODE_HYBRID, TTS_MODE_PIPER)
 # is not.
 DEFAULT_TTS_MODE = TTS_MODE_HYBRID
 ACTIVE_TTS_POLICY = "qwen-pocket-v1"
+MAX_REJECT_PHRASES = 3
 
 # English is one TTS language, while these values control the accent mix used
 # by providers that can follow a style instruction or clone a reference. The
@@ -310,6 +312,29 @@ def distribute_samples(total: int, engines: Iterable[str]) -> dict[str, int]:
     }
 
 
+def normalize_reject_phrases(
+    value: object, *, target_phrase: str = "", limit: int = MAX_REJECT_PHRASES,
+) -> list[str]:
+    """Keep the first distinct near-misses in the order supplied by the user."""
+    if isinstance(value, str):
+        values = re.split(r"[\r\n,]+", value)
+    elif isinstance(value, (list, tuple)):
+        values = value
+    else:
+        return []
+    phrases: list[str] = []
+    seen = {" ".join(target_phrase.casefold().split())}
+    for item in values:
+        phrase = " ".join(str(item or "").split())[:120].rstrip()
+        key = phrase.casefold()
+        if key and key not in seen:
+            seen.add(key)
+            phrases.append(phrase)
+            if len(phrases) >= limit:
+                break
+    return phrases
+
+
 def watcher_reject_phrases(data_dir: Path, phrase: str, environ: Mapping[str, str]) -> list[str]:
     """Reuse the legacy watcher's MicroWakeWord rejects for its companion models."""
     if environ.get("MWW_AUTO_REJECT_PHRASES") != "1":
@@ -327,5 +352,5 @@ def watcher_reject_phrases(data_dir: Path, phrase: str, environ: Mapping[str, st
         phrases = signature.get("phrases")
         if (isinstance(target, str) and " ".join(target.casefold().split()) == " ".join(phrase.casefold().split())
                 and isinstance(phrases, list)):
-            return [item for item in phrases if isinstance(item, str) and item.strip()]
+            return normalize_reject_phrases(phrases, target_phrase=phrase)
     return []

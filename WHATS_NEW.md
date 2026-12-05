@@ -1,4 +1,2 @@
-- **Fixed speech QA failing with a missing `SessionOptions` error.** The Trainer now verifies that ONNX Runtime can create session options and exposes the CUDA provider before startup.
-- **Repairs existing recorder environments automatically.** If overlapping CPU and GPU packages left files missing, the Trainer reinstalls the GPU package. Keep your existing `/data` mount when updating to preserve recordings, datasets, and trained models.
-
-This fix applies to the standard NVIDIA and Blackwell Docker images.
+- **Phrases to reject now accepts up to three unique phrases.** The training and scheduling forms show the count and flag any extras before you start or save.
+- **Automatic suggestions use the same limit.** The Trainer, watcher, and community training worker suggest up to three sound-alikes. Existing schedules with longer lists use the first three valid phrases.

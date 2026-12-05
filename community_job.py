@@ -73,6 +73,7 @@ def train(workspace, phrase, safe_word):
     os.environ.update(env)
     import trainer_server as server
     from room_verifier import suggest_reject_phrases
+    from tts_config import normalize_reject_phrases
     if (source / "cli").is_dir():
         original_ensure = server._ensure_training_venv
 
@@ -100,7 +101,9 @@ def train(workspace, phrase, safe_word):
     server._append_train_log = output
     server.STATE["raw_phrase"] = phrase
     options = dict(tts_mode=COMMUNITY_TTS_MODE, english_accent="mixed",
-                   generated_negative_phrases=suggest_reject_phrases(phrase, "en"),
+                   generated_negative_phrases=normalize_reject_phrases(
+                       suggest_reject_phrases(phrase, "en"), target_phrase=phrase,
+                   ),
                    train_microwakeword=True, train_openwakeword=True,
                    train_nanowakeword_cnn=True, train_nanowakeword_gru=True)
     if (source / "cli").is_dir():

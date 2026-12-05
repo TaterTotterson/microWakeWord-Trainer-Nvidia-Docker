@@ -15,7 +15,7 @@ import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tts_config import normalize_tts_mode
+from tts_config import MAX_REJECT_PHRASES, normalize_tts_mode
 from voice_mix import SAMPLE_METADATA_NAME, VOICE_MIX_VERSION, child_voice_mix_enabled, read_sample_metadata
 from cli.child_voice_data import DATA_VERSION
 
@@ -45,7 +45,7 @@ def file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def parse_phrases(raw_json: str, target_phrase: str) -> list[str]:
+def parse_phrases(raw_json: str, target_phrase: str, *, limit: int | None = None) -> list[str]:
     try:
         payload = json.loads(raw_json or "[]")
     except json.JSONDecodeError as error:
@@ -59,6 +59,8 @@ def parse_phrases(raw_json: str, target_phrase: str) -> list[str]:
         key = phrase.casefold()
         if phrase and key != target_key:
             phrases.setdefault(key, phrase)
+            if limit is not None and len(phrases) >= limit:
+                break
     return sorted(phrases.values(), key=str.casefold)
 
 
@@ -95,6 +97,7 @@ def link_or_copy(source: Path, destination: Path) -> None:
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser()
     result.add_argument("--phrases-json", default="[]")
+    result.add_argument("--configured-phrases", action="store_true", help="Apply the Phrases to reject limit")
     result.add_argument("--samples-per-phrase", type=int)
     result.add_argument("--target-phrase", required=True)
     result.add_argument("--root-dir", type=Path, required=True)
@@ -113,7 +116,9 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = parser().parse_args()
     args.tts_mode = normalize_tts_mode(args.tts_mode)
-    phrases = parse_phrases(args.phrases_json, args.target_phrase)
+    phrases = parse_phrases(
+        args.phrases_json, args.target_phrase, limit=MAX_REJECT_PHRASES if args.configured_phrases else None,
+    )
     root = args.root_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
     if not phrases:

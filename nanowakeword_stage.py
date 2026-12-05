@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from tts_config import watcher_reject_phrases
+from tts_config import normalize_reject_phrases, watcher_reject_phrases
 from wake_bundle import publish_nano_wake_word
 from shared_feature_bank import FEATURE_BANK_FILENAME, ensure_shared_negative_feature_bank
 
@@ -122,7 +122,10 @@ def prepare_nanowakeword_stage(*, phrase: str, safe_word: str, architecture: str
         "NWW_FEATURE_BANK_DIR": str(feature_bank.parent), "NWW_REQUIRE_BROAD_FEATURE_BANK": "1",
     })
     cmd = ["bash", str(trainer_root / "train_nanowakeword.sh"), phrase, "--model-type", architecture, "--output-root", str(output_root), "--export-dir", str(staging_dir), "--positive-tts-dir", str(generated), "--positive-dir", str(Path(personal_dir).resolve()), "--negative-dir", str(Path(negative_dir).resolve())]
-    reject_phrases = generated_negative_phrases or watcher_reject_phrases(Path(data_dir), phrase, env)
+    reject_phrases = normalize_reject_phrases(
+        generated_negative_phrases or watcher_reject_phrases(Path(data_dir), phrase, env),
+        target_phrase=phrase,
+    )
     for value in reject_phrases:
         if str(value).strip():
             cmd.extend(["--custom-negative-phrase", str(value).strip()])

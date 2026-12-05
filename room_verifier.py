@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+from tts_config import MAX_REJECT_PHRASES, normalize_reject_phrases
+
 ASSETS = Path(__file__).with_name("room_verifier_assets")
 ACOUSTIC_ID = "0a0073b52e073fc6791cea572c73fe6bf7e84c450153682ce800fddf277660cc"
 PROFILE_TYPE = "phone_path_verifier"
@@ -292,7 +294,7 @@ def _single_word_rivals(phrase: str, target: tuple[str, ...]) -> list[str]:
 
 
 def suggest_reject_phrases(phrase: str, language: str = "en") -> list[str]:
-    """Generate up to five phonetic near-misses for a supported English wake phrase."""
+    """Generate up to three phonetic near-misses for a supported English wake phrase."""
     phrase = " ".join(phrase.casefold().split())
     if not phrase or len(phrase) > 120 or re.split(r"[-_]", language.casefold(), maxsplit=1)[0] != "en":
         return []
@@ -329,7 +331,7 @@ def suggest_reject_phrases(phrase: str, language: str = "en") -> list[str]:
 
     selected = []
     changes = [0] * len(words)
-    while ranked and len(selected) < 5:
+    while ranked and len(selected) < MAX_REJECT_PHRASES:
         # Spread close alternatives across words without reserving a slot for
         # a weak first-word alternative.
         best = min(range(len(ranked)),
@@ -505,7 +507,10 @@ if __name__ == "__main__":
     existing = json.loads(args.existing)
     if not isinstance(existing, list) or any(not isinstance(item, str) for item in existing):
         parser.error("--existing must be a JSON list of phrases")
-    phrases = {phrase.casefold(): phrase for phrase in existing}
-    for phrase in suggest_reject_phrases(args.phrase, args.language):
-        phrases.setdefault(phrase.casefold(), phrase)
-    print(json.dumps(list(phrases.values())))
+    phrases = normalize_reject_phrases(existing, target_phrase=args.phrase)
+    if len(phrases) < MAX_REJECT_PHRASES:
+        phrases = normalize_reject_phrases(
+            [*phrases, *suggest_reject_phrases(args.phrase, args.language)],
+            target_phrase=args.phrase,
+        )
+    print(json.dumps(phrases))

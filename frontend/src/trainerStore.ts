@@ -458,6 +458,7 @@ export async function refreshAuto(populate = false): Promise<AutoTrainPayload> {
 }
 
 export async function saveAuto(): Promise<void> {
+  if (!rejectPhrasesWithinLimit(true)) return;
   if (![
     trainer.autoForm.train_microwakeword,
     trainer.autoForm.train_openwakeword,
@@ -729,6 +730,28 @@ const automaticallySuggested = new Set<string>();
 const rejectSuggestionRequests = new Map<string, symbol>();
 let activeRejectDraft = "";
 
+export const MAX_REJECT_PHRASES = 3;
+
+function rejectPhraseKey(phrase: string): string {
+  return phrase.trim().replace(/\s+/g, " ").slice(0, 120).trimEnd().toLowerCase();
+}
+
+function rejectPhraseKeys(value: string, target: string): Set<string> {
+  const targetKey = rejectPhraseKey(target);
+  return new Set(value.split(/[\n,]+/).map(rejectPhraseKey).filter(key => key && key !== targetKey));
+}
+
+export function generatedPhraseCount(value: string, target: string): number {
+  return rejectPhraseKeys(value, target).size;
+}
+
+function rejectPhrasesWithinLimit(scheduled: boolean): boolean {
+  const value = scheduled ? trainer.autoForm.generated_negative_phrases : trainer.generatedNegativePhrases;
+  if (generatedPhraseCount(value, rejectContext(scheduled).phrase) <= MAX_REJECT_PHRASES) return true;
+  notify(`Choose up to ${MAX_REJECT_PHRASES} phrases to reject.`, "warning");
+  return false;
+}
+
 export function supportsRejectSuggestions(language: string): boolean {
   return language.toLowerCase().split(/[-_]/, 1)[0] === "en";
 }
@@ -753,6 +776,7 @@ export async function suggestRejectPhrases({ scheduled = false, automatic = fals
   const getDraft = () => scheduled ? trainer.autoForm.generated_negative_phrases : trainer.generatedNegativePhrases;
   const initial = getDraft();
   if (automatic && (initial.trim() || automaticallySuggested.has(key))) return;
+  if (generatedPhraseCount(initial, phrase) >= MAX_REJECT_PHRASES) return;
   const busyKey = scheduled ? "suggest-scheduled-rejects" : "suggest-rejects";
   if (!automatic && isBusy(busyKey)) return;
   if (automatic) automaticallySuggested.add(key);
@@ -769,8 +793,16 @@ export async function suggestRejectPhrases({ scheduled = false, automatic = fals
     }
     const current = getDraft();
     if (automatic && current !== initial) return;
-    const existing = new Set(current.split(/[\n,]+/).map(line => line.trim().toLowerCase().replace(/\s+/g, " ")));
-    const additions = phrases.filter(candidate => !existing.has(candidate.toLowerCase()));
+    const existing = rejectPhraseKeys(current, phrase);
+    const targetKey = rejectPhraseKey(phrase);
+    const additions: string[] = [];
+    for (const candidate of phrases) {
+      if (existing.size >= MAX_REJECT_PHRASES) break;
+      const candidateKey = rejectPhraseKey(candidate);
+      if (!candidateKey || candidateKey === targetKey || existing.has(candidateKey)) continue;
+      additions.push(candidate);
+      existing.add(candidateKey);
+    }
     if (!additions.length) {
       if (!automatic) notify("No additional sound-alikes were found.");
       return;
@@ -790,6 +822,7 @@ export async function suggestRejectPhrases({ scheduled = false, automatic = fals
 }
 
 export async function startTraining(): Promise<void> {
+  if (!rejectPhrasesWithinLimit(false)) return;
   if (![
     trainer.trainMicroWakeWord,
     trainer.trainOpenWakeWord,
@@ -843,6 +876,7 @@ export async function startTraining(): Promise<void> {
 }
 
 export async function startBoundaryTraining(): Promise<void> {
+  if (!rejectPhrasesWithinLimit(false)) return;
   if (!trainer.session.safe_word) {
     notify("Select or start a saved wake word first.", "warning");
     return;
