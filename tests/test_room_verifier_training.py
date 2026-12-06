@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -17,10 +18,12 @@ from room_verifier import (
     confusables, make_decoder, phone_table, phoneme_tokens, suggest_reject_phrases,
 )
 from train_room_verifier import (
-    MIN_GENUINE_RECALL, SCORER_SELECTION_RECALL, Source, Window, anchor, background_crossings, background_scan_sources,
+    MIN_GENUINE_RECALL, REFIT_SELECTION, SCORER_SELECTION_RECALL, LinearScorer, Source, Window,
+    anchor, background_crossings, background_scan_sources,
     calibration_point, decoder_options, ensure_room_piper_model, false_rejection_cutoff, fit,
     hard_room_rival_mask, hard_room_wake_weights, make_room, quality, room_piper_model, room_recall_cutoff, room_track,
-    profile_selection_rank, select_rivals, sound_alike_groups, sound_alike_quality, sources,
+    matched_room_differences, profile_selection_rank, refit_selection_rooms, reserve_refit_rooms,
+    select_refit, select_rivals, sound_alike_groups, sound_alike_quality, sources,
     training_speech, verified_negatives,
 )
 from wake_bundle import load_bundle, publish_micro_wake_word, publish_wake_verifier
@@ -123,6 +126,66 @@ class RoomVerifierTrainingTests(unittest.TestCase):
         self.assertEqual(mode, "observe")
         self.assertEqual(test["false_wakes_blocked"], 40)
         self.assertEqual(room["held_out"]["false_wakes"], 0)
+
+    def test_refit_selection_keeps_the_baseline_on_ties_and_protects_noisier_wakes(self):
+        baseline, conservative, paired = [
+            LinearScorer(name, weights, 0.0, 0.0)
+            for name, weights in zip(("matched_room", "conservative_refit", "same_room_refit"), np.eye(3))
+        ]
+        rows = np.array([[1, 1, -1], [-1, -1, -1], [1, 1, 1], [-1, -1, 1],
+                         [-1, -1, -1], [1, -1, -1], [1, 1, -1]])
+        labels = np.array([True] * 4 + [False] * 3)
+        loud = np.array([True, True, False, False, True, False, False])
+        winner, _ = select_refit(baseline, baseline, None, rows, labels, loud)
+        self.assertIs(winner, baseline)
+        winner, evidence = select_refit(baseline, conservative, paired, rows, labels, loud)
+        self.assertIs(winner, conservative)
+        self.assertEqual(evidence["paired"]["genuine_wakes_kept"], evidence["conservative"]["genuine_wakes_kept"])
+        self.assertEqual(evidence["paired"]["noisier"]["genuine_wakes_kept"], 0)
+        rows[0, 2] = 1
+        winner, _ = select_refit(baseline, conservative, paired, rows, labels, loud)
+        self.assertIs(winner, paired)
+
+    def test_only_same_speaker_in_same_room_replay_forms_a_training_pair(self):
+        source = Source(Path("wake.wav"), True, "train", "generated_wake", "speaker", True)
+        wake = Window(source, True, "room", np.empty(0), 6, "background", "impulse", room_scene="scene")
+        rival = replace(wake, source=replace(source, label=False))
+        rows = [(event, None) for event in (
+            wake, rival, replace(rival, room_scene="other scene"), replace(rival, triggered=False),
+            replace(rival, source=replace(rival.source, identity="other speaker")),
+        )]
+        differences, weights = matched_room_differences(rows, np.array([[4.], [1.], [7.], [7.], [7.]]))
+        np.testing.assert_array_equal(differences, [[3.]])
+        np.testing.assert_array_equal(weights, [1.])
+
+    def test_refit_room_reservation_and_independence(self):
+        def source(name, kind):
+            return Source(Path(name), False, "test", kind, name, True)
+
+        beds = [source(f"bed{i}", "background") for i in range(12)]
+        echoes = [source(f"echo{i}", "impulse") for i in range(12)]
+        reserved_beds, reserved_echoes = reserve_refit_rooms(beds, echoes, {"bed0"})
+        self.assertEqual(len(reserved_beds), 3)
+        self.assertEqual(len(reserved_echoes), 4)
+        self.assertNotIn("bed0", {item.identity for item in reserved_beds})
+        self.assertEqual(reserve_refit_rooms(beds, echoes[:5], set()), ([], []))
+
+        cohort = []
+        for index in range(40):
+            speaker = source(f"speaker{index % 4}", "piper_room")
+            speaker = replace(speaker, label=index < 25, split=REFIT_SELECTION)
+            event = Window(speaker, True, "room", np.empty(0), 6,
+                           reserved_beds[index % 3].identity, reserved_echoes[index % 4].identity)
+            cohort.append((event, np.array([float(speaker.label)])))
+        self.assertTrue(refit_selection_rooms(cohort))
+        for field in ("background_group", "impulse_group", "source"):
+            previous = replace(cohort[0][0], source=replace(speaker, split="test", identity="new speaker"),
+                               background_group="new background", impulse_group="new impulse")
+            overlap = getattr(cohort[0][0], field)
+            if field == "source":
+                overlap = replace(overlap, split="test")
+            previous = replace(previous, **{field: overlap})
+            self.assertFalse(refit_selection_rooms(cohort + [(previous, np.array([0.]))]))
 
     def test_false_wake_cutoff_picks_strongest_recall_at_the_requested_rejection(self):
         labels = np.asarray([True] * 20 + [False] * 20)

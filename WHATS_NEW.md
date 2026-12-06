@@ -1,2 +1,2 @@
-- **Phrases to reject now accepts up to three unique phrases.** The training and scheduling forms show the count and flag any extras before you start or save.
-- **Automatic suggestions use the same limit.** The Trainer, watcher, and community training worker suggest up to three sound-alikes. Existing schedules with longer lists use the first three valid phrases.
+- **Improved on-device wake verifier training.** Both Trainers now try a conservative refit and a same-room sound-alike fit. Separate room replays check whether either fit blocks more false wakes while keeping genuine wakes. The Trainer keeps the current fit when the alternatives do not pass those checks.
+- **Works with existing verifier-capable satellite firmware.** Train a new MicroWakeWord bundle to get the updated verifier. The bundle and verifier use the existing formats.

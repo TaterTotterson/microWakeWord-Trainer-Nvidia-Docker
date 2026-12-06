@@ -5789,7 +5789,7 @@ var Ou = {
 				height: "56"
 			})]), U("div", null, [y[75] ||= U("h1", null, "Wake Word Trainer", -1), U("div", mf, [
 				U("span", null, j("NVIDIA · Docker / CUDA"), 1),
-				U("small", null, j("v49.2")),
+				U("small", null, j("v49.3")),
 				U("small", { title: I(Y).liveState === "live" ? "Updates arrive automatically" : "Updates retry automatically when the connection returns" }, j({
 					live: "Live",
 					connecting: "Connecting…",

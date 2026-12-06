@@ -31,6 +31,7 @@ from room_verifier import (
 from voice_mix import AGE_WEIGHTS, read_sample_metadata, speaker_split
 
 SPLITS = ("train", "validation", "test")
+REFIT_SELECTION = "refit_selection"
 BACKGROUND_SCAN_HOURS = (24, 12, 12)
 BACKGROUND_SCAN_CANDIDATES = (96, 48, 48)
 BACKGROUND_RECORDING_LIMIT = 120
@@ -60,6 +61,7 @@ MATCHED_ROOM_REPLAY_PASSES = 3
 CALIBRATION_ROOM_REPLAY_PASSES = 2
 MIN_HARD_WAKE_EXAMPLES = 20
 PIPER_ROOM_VOICES = 150
+REFIT_ROOM_VOICES = 24
 PIPER_ROOM_RIVALS = 13
 PIPER_ROOM_SNRS = (5, 7, 9, 12, 16, 20)
 PIPER_ROOM_VOICE = "en_US-libritts_r-medium.onnx"
@@ -96,6 +98,7 @@ class Window:
     background_group: str = ""
     impulse_group: str = ""
     extra_hard_room: bool = False
+    room_scene: str = ""
 
 
 @dataclass(frozen=True)
@@ -606,7 +609,7 @@ def ensure_room_piper_model(args) -> Path | None:
         return None
 
 
-def piper_room_bank(args, rivals, backgrounds, impulses, known_voices, replay, counts):
+def piper_room_bank(args, rivals, backgrounds, impulses, known_voices, replay, counts, *, selection_rooms):
     if not backgrounds or not impulses:
         return
     try:
@@ -684,13 +687,55 @@ def piper_room_bank(args, rivals, backgrounds, impulses, known_voices, replay, c
                 audio = render(word, settings)
                 source = Source(model, word == args.phrase, "train", "piper_room", identity, True, word)
                 replay(source, room_track(audio, room, active_snr=snr), "room", snr, room,
-                       extra_hard_room=True, require_foreground=True)
+                       extra_hard_room=True, require_foreground=True, room_scene=f"piper:{identity}:{room_seed}")
                 counts["piper_room_renders"] += 1
         except (OSError, RuntimeError, ValueError) as error:
             print(f"Room verifier: extra Piper rendering stopped ({error}).", flush=True)
             break
         if (index + 1) % 25 == 0:
             print(f"Room verifier replay: {index + 1}/{limit} extra Piper voices", flush=True)
+
+    selection_beds, selection_impulses = selection_rooms
+    if not selection_beds or not selection_impulses:
+        return
+    reserved = [(i, identity) for i, identity in identities
+                if speaker_split(identity) == "test" and identity not in known_voices
+                and f"libritts-r:{names.get(i, i)}" not in known_voices]
+    rng.shuffle(reserved)
+    print(f"Room verifier: replaying {min(len(reserved), REFIT_ROOM_VOICES)} separate voices for refit selection.",
+          flush=True)
+    # Render two room levels per reserved voice. Keep both the spoken phrases
+    # and the room sources independent of fitting, calibration and final test.
+    for index, (speaker, identity) in enumerate(reserved[:REFIT_ROOM_VOICES]):
+        settings = SynthesisConfig(speaker_id=speaker, length_scale=float(rng.uniform(0.85, 1.16)))
+        try:
+            spoken = [(word, render(word, settings)) for word in speech]
+            tail = render(command_choices[index % len(command_choices)], settings) if command_choices else np.empty(0)
+            for trial, snr in enumerate((5 + index % 3, 11 + index % 8)):
+                seed = int(rng.integers(0, 2**32))
+                bed = selection_beds[(2 * index + trial) % len(selection_beds)]
+                room = make_room([bed], selection_impulses, [], seed, snr)
+                if room is None:
+                    continue
+                room = replace(room, onset=24000, continuation=loud_section(tail)[:SAMPLE_RATE])
+                for word, audio in spoken:
+                    source = Source(model, word == args.phrase, REFIT_SELECTION, "piper_room", identity, True, word)
+                    replay(source, room_track(audio, room, active_snr=snr), "room", snr, room,
+                           require_foreground=True)
+        except (OSError, RuntimeError, ValueError) as error:
+            print(f"Room verifier: refit selection replay stopped ({error}).", flush=True)
+            break
+
+
+def reserve_refit_rooms(backgrounds, impulses, used_backgrounds):
+    def reserve(sources, limit, excluded):
+        distinct = {source.identity: source for source in sources if source.identity not in excluded}
+        ordered = sorted(distinct, key=lambda name: hashlib.sha256(name.encode()).digest())
+        return [distinct[name] for name in ordered[:min(limit, len(ordered)//3)]]
+
+    beds = reserve(backgrounds, 24, used_backgrounds)
+    echoes = reserve(impulses, 12, set())
+    return (beds, echoes) if min(len(beds), len(echoes)) >= 3 else ([], [])
 
 
 def capture_windows(args, generated: list[Path], cutoff: float, window: int,
@@ -724,7 +769,8 @@ def capture_windows(args, generated: list[Path], cutoff: float, window: int,
     counts = Counter()
     windows = []
 
-    def replay(source, trial, condition, snr_db=None, room=None, *, extra_hard_room=False, require_foreground=False):
+    def replay(source, trial, condition, snr_db=None, room=None, *, extra_hard_room=False,
+               require_foreground=False, room_scene=""):
         if len(trial) < 1280:
             return
         signal = pcm16(trial)
@@ -749,7 +795,7 @@ def capture_windows(args, generated: list[Path], cutoff: float, window: int,
         clip = np.pad(clip, (CLIP_SAMPLES - len(clip), 0))
         windows.append(Window(source, triggered, condition, clip, snr_db,
                               room.background_group if room else "", room.impulse_group if room else "",
-                              extra_hard_room))
+                              extra_hard_room, room_scene))
         counts[f"{source.kind}_{condition}_{'triggered' if triggered else 'extra'}"] += 1
 
     speech_manifest = args.room_training_speech
@@ -761,6 +807,11 @@ def capture_windows(args, generated: list[Path], cutoff: float, window: int,
         noise[split] = [source for source in noise[split] if source.identity not in fitting_background_groups]
     ambient, background_scan = mine_background_windows(args, cutoff, window, fitting_background_groups)
     windows.extend(ambient)
+    selection_rooms = reserve_refit_rooms(noise["test"], impulses["test"],
+                                          {event.background_group for event in ambient})
+    for pool, reserved in zip((noise["test"], impulses["test"]), selection_rooms, strict=True):
+        groups = {source.identity for source in reserved}
+        pool[:] = [source for source in pool if source.identity not in groups]
 
     for index, source in enumerate(clean_sources + mined, start=1):
         signal = cached_pcm(source.path)
@@ -787,12 +838,13 @@ def capture_windows(args, generated: list[Path], cutoff: float, window: int,
         expanded = variant.startswith("expanded-")
         extra = variant == "hard-rival" or expanded
         require_foreground = expanded or variant.startswith("calibration-")
+        scene = f"{target.path}:{snr}:{variant}"
         if key not in completed:
             replay(target, room_track(cached_pcm(target.path), room), "room", snr, room,
-                   extra_hard_room=extra, require_foreground=require_foreground)
+                   extra_hard_room=extra, require_foreground=require_foreground, room_scene=scene)
             completed.add(key)
         replay(rival, room_track(cached_pcm(rival.path), room), "room", snr, room,
-               extra_hard_room=extra, require_foreground=require_foreground)
+               extra_hard_room=extra, require_foreground=require_foreground, room_scene=scene)
         counts["same_voice_room_pairs" if rival.identity == target.identity else "other_room_pairs"] += 1
         counts[f"{split}_room_renders"] += 1
         if variant == "young-child":
@@ -888,7 +940,8 @@ def capture_windows(args, generated: list[Path], cutoff: float, window: int,
         print(f"Room verifier: kept {counts['expanded_matched_room_windows']} extra matched-room wake windows.", flush=True)
 
     known_voices = set(identity_splits)
-    piper_room_bank(args, rival_names, noise["train"] + speech, impulses["train"], known_voices, replay, counts)
+    piper_room_bank(args, rival_names, noise["train"] + speech, impulses["train"], known_voices, replay, counts,
+                    selection_rooms=selection_rooms)
     return windows, dict(counts), background_scan
 
 
@@ -1126,7 +1179,189 @@ def hard_room_wake_weights(items, scores, weights):
     return weights * np.where(genuine & (scores <= lower_quartile), 2.0, 1.0)
 
 
-def fit(rows, *, hard_rivals=(), pronunciation=None, firmware_recipe=False):
+@dataclass(frozen=True)
+class LinearScorer:
+    recipe: str
+    weights: np.ndarray
+    bias: float
+    cutoff: float
+
+    def score(self, features):
+        return features @ self.weights + self.bias
+
+
+def refit_selection_rooms(rows):
+    selected = [event for event, _ in rows if event.source.split == REFIT_SELECTION]
+    if (any(not event.triggered or event.condition != "room" for event in selected)
+            or sum(event.source.label for event in selected) < MIN_VALIDATION_POSITIVE
+            or sum(not event.source.label for event in selected) < MIN_VALIDATION_NEGATIVE):
+        return False
+    other = [event for event, _ in rows if event.source.split != REFIT_SELECTION]
+    for identity in (lambda event: event.source.identity, lambda event: event.background_group,
+                     lambda event: event.impulse_group):
+        groups = {identity(event) for event in selected}
+        if "" in groups or len(groups) < 3 or groups & {identity(event) for event in other}:
+            return False
+    return all(len({event.source.identity for event in selected if event.source.label == label
+                    and event.source.known_group}) >= 3 for label in (True, False))
+
+
+def matched_room_differences(rows, design):
+    scenes = defaultdict(lambda: ([], []))
+    for index, (event, _) in enumerate(rows):
+        source = event.source
+        if (event.condition == "room" and event.triggered and event.room_scene and source.known_group
+                and event.background_group and event.impulse_group):
+            key = source.identity, event.room_scene, event.background_group, event.impulse_group
+            scenes[key][int(source.label)].append(index)
+    differences, weights = [], []
+    for negatives, positives in scenes.values():
+        for positive in positives:
+            for negative in negatives:
+                differences.append(design[positive] - design[negative])
+                weights.append(1 / (len(positives) * len(negatives)))
+    weights = np.asarray(weights)
+    return np.asarray(differences), (weights / weights.sum() if weights.size else weights)
+
+
+def select_refit(baseline, conservative, paired, features, labels, loud):
+    def counts(scorer):
+        scores = scorer.score(features)
+        row = quality(scores, labels, scorer.cutoff)
+        for name, mask in (("noisier", loud), ("less_noisy", ~loud)):
+            row[name] = quality(scores[mask], labels[mask], scorer.cutoff)
+        return row
+
+    def improves(new, old):
+        return (new["false_wakes_blocked"] > old["false_wakes_blocked"]
+                and new["genuine_wakes_kept"] >= old["genuine_wakes_kept"]
+                and all(new[band]["genuine_wakes_kept"] >= old[band]["genuine_wakes_kept"]
+                        for band in ("noisier", "less_noisy")))
+
+    evidence = {"baseline": counts(baseline), "conservative": counts(conservative)}
+    if paired is not None:
+        evidence["paired"] = counts(paired)
+        if all(improves(evidence["paired"], evidence[name]) for name in ("baseline", "conservative")):
+            return paired, evidence
+    winner = conservative if improves(evidence["conservative"], evidence["baseline"]) else baseline
+    return winner, evidence
+
+
+def refit_scorer(train, calibration, selection, weights, baseline, operating_point):
+    from scipy.optimize import minimize
+    from scipy.special import expit
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.preprocessing import StandardScaler
+
+    def arrays(items):
+        return (np.stack([feature for _, feature in items]).astype(np.float64),
+                np.array([event.source.label for event, _ in items], dtype=bool),
+                np.array([event.snr_db is not None and event.snr_db <= 8 for event, _ in items]))
+
+    x, y, loud = arrays(train)
+    xc, yc, loud_cal = arrays(calibration)
+    xs, ys, loud_select = arrays(selection)
+    scaler = StandardScaler().fit(x)
+    scaled = scaler.transform(x)
+    design = np.column_stack((scaled, np.ones(len(x))))
+    pos = design[y]
+    room_cal = np.array([event.condition == "room" for event, _ in calibration])
+    base_kept = yc & (baseline.score(xc) >= baseline.cutoff)
+    protection = (yc, yc & room_cal & loud_cal, yc & room_cal & ~loud_cal)
+    pairs, pair_weights = matched_room_differences(train, design)
+    sample_weights = np.asarray(weights, dtype=np.float64)
+    sample_weights = sample_weights / sample_weights.mean()
+    balanced = sample_weights.copy()
+    for label in (y, ~y):
+        balanced[label] *= .5 / balanced[label].sum()
+
+    def candidate(recipe, coefficients, bias, previous=None):
+        scores = xc @ coefficients + bias
+        cutoff = operating_point(scores)[0]
+        required_kept = [(mask, int((base_kept & mask).sum())) for mask in protection]
+        required_kept.append((base_kept, int(base_kept.sum()) - 1))
+        for relevant, required in required_kept:
+            if required > 0:
+                cutoff = min(cutoff, float(np.sort(scores[relevant])[-required]) - 1e-8)
+        if previous is not None:
+            kept = yc & (previous.score(xc) >= previous.cutoff)
+            if kept.sum() > 1:
+                cutoff = min(cutoff, float(np.sort(scores[kept])[1]) - 1e-8)
+        fit = LinearScorer(recipe, coefficients, bias, cutoff)
+        blocked = scores < cutoff
+        rank = (int((blocked & ~yc & room_cal).sum()), int((blocked & ~yc).sum()),
+                -int((blocked & base_kept).sum()), int((~blocked & yc).sum()))
+        return rank, fit
+
+    def anchored(origin, ridge, protection_weight=1.0, pair_strength=0.0):
+        anchor = np.r_[origin.weights * scaler.scale_, origin.bias + origin.weights @ scaler.mean_ - origin.cutoff]
+        reference = design @ anchor
+        weight = balanced.copy()
+        hard = y & ((reference < .7) | loud)
+        weight[hard] *= protection_weight
+        weight[y] *= .5 / weight[y].sum()
+        floor = np.minimum(reference[y], 1.2 if pair_strength else 2.0)
+        margin_penalty = .07 if pair_strength else .055
+
+        def objective(params):
+            scores = design @ params
+            change = params - anchor
+            retreat = np.minimum(0., pos @ params - floor)
+            loss = weight @ (np.logaddexp(0, scores) - y * scores) + .5 * ridge * (change @ change)
+            loss += margin_penalty * np.mean(retreat**2)
+            grad = design.T @ (weight * (expit(scores) - y)) + ridge * change
+            grad += (2 * margin_penalty / len(pos)) * (pos.T @ retreat)
+            if pair_strength:
+                gaps = pairs @ params
+                loss += pair_strength * (pair_weights @ np.logaddexp(0, -gaps))
+                grad -= pair_strength * (pairs.T @ (pair_weights * expit(-gaps)))
+            return loss, grad
+
+        result = minimize(objective, anchor, jac=True, method="L-BFGS-B",
+                          options={"maxiter": 800, "ftol": 1e-11, "gtol": 1e-7})
+        if not result.success or not np.isfinite(result.x).all():
+            return None
+        coefficients = result.x[:-1] / scaler.scale_
+        return coefficients, float(result.x[-1] - coefficients @ scaler.mean_ + origin.cutoff)
+
+    model = LogisticRegression(C=.2, class_weight="balanced", max_iter=1000, random_state=128)
+    model.fit(scaled, y.astype(int), sample_weight=sample_weights)
+    raw_weights = model.coef_[0] / scaler.scale_
+    raw_bias = float(model.intercept_[0] - raw_weights @ scaler.mean_)
+    baseline_scores, refit_scores = baseline.score(x), x @ raw_weights + raw_bias
+    span = np.ptp(np.percentile(refit_scores, (15, 85)))
+    candidates = []
+    if span > 0:
+        scale = np.ptp(np.percentile(baseline_scores, (15, 85))) / span
+        scaled_bias = raw_bias * scale + float(np.median(baseline_scores) - np.median(refit_scores) * scale)
+        for alpha in (.15, .30, .50, .70):
+            candidates.append(candidate(
+                "conservative_refit", (1-alpha)*baseline.weights + alpha*raw_weights*scale,
+                (1-alpha)*baseline.bias + alpha*scaled_bias,
+            ))
+    for protect in (1., 2.5):
+        for ridge in (.003, .012, .04, .13, .45):
+            params = anchored(baseline, ridge, protect)
+            if params is not None:
+                candidates.append(candidate("conservative_refit", *params))
+    if not candidates:
+        return baseline, {}
+    conservative = max(candidates, key=lambda row: row[0])[1]
+
+    paired = []
+    if pair_weights.size:
+        for ridge in (.035, .12, .4, 1.2):
+            for strength in (.25, .7, 1.4):
+                params = anchored(conservative, ridge, pair_strength=strength)
+                if params is not None:
+                    paired.append(candidate("same_room_refit", *params, previous=conservative))
+
+    # Calibration fixes each cutoff before the independent room comparison.
+    same_room = max(paired, key=lambda row: row[0])[1] if paired else None
+    return select_refit(baseline, conservative, same_room, xs, ys, loud_select)
+
+
+def fit(rows, *, hard_rivals=(), pronunciation=None, firmware_recipe=False, enable_refit=True):
     from sklearn.linear_model import LogisticRegression
     from sklearn.preprocessing import StandardScaler
 
@@ -1190,23 +1425,28 @@ def fit(rows, *, hard_rivals=(), pronunciation=None, firmware_recipe=False):
     young_test = [item for item in room_test if is_young_child_loud(item[0])]
     room_voices = voices(room_cal)
     young_cal_enough = enough_young_wakes(young_cal)
+    cal_labels = np.array([event.source.label for event, _ in calibration], dtype=bool)
+    room_mask = np.array([event.condition == "room" for event, _ in calibration], dtype=bool)
+    room_labels = cal_labels[room_mask]
+    young_mask = np.array([is_young_child_loud(event) and event.source.label for event, _ in calibration],
+                          dtype=bool)
+
+    def operating_point(scores, *, recall_target=MIN_GENUINE_RECALL):
+        return calibration_point(scores, cal_labels, scores[room_mask], room_labels, room_voices,
+                                 scores[young_mask] if young_cal_enough else np.empty(0),
+                                 recall_target=recall_target)
 
     candidates = []
     for recipe, sample_weights in recipes:
         classifier = matched if matched is not None and recipe == "matched_room" else fit_classifier(sample_weights)
         coefficients = classifier.coef_[0] / scaler.scale_
         bias = float(classifier.intercept_[0] - coefficients @ scaler.mean_)
-        cal_scores, cal_labels = measure(calibration, coefficients, bias)
-        room_scores, room_labels = measure(room_cal, coefficients, bias)
-        young_scores, young_labels = measure(young_cal, coefficients, bias)
-        calibration_scores = (cal_scores, cal_labels, room_scores, room_labels, room_voices,
-                              young_scores[young_labels] if young_cal_enough else np.empty(0))
-        threshold, _, status = calibration_point(*calibration_scores)
+        cal_scores, _ = measure(calibration, coefficients, bias)
+        room_scores = cal_scores[room_mask]
+        threshold, _, status = operating_point(cal_scores)
         # Compare scorers at a fixed high-recall reference so moving the
         # operating cutoff does not change which scorer is selected.
-        comparison_cutoff, _, comparison_status = calibration_point(
-            *calibration_scores, recall_target=SCORER_SELECTION_RECALL,
-        )
+        comparison_cutoff, _, comparison_status = operating_point(cal_scores, recall_target=SCORER_SELECTION_RECALL)
         rank = (comparison_status == "met",
                 int((room_scores[~room_labels] < comparison_cutoff).sum()),
                 int((cal_scores[~cal_labels] < comparison_cutoff).sum()),
@@ -1214,6 +1454,23 @@ def fit(rows, *, hard_rivals=(), pronunciation=None, firmware_recipe=False):
         candidates.append((rank, recipe, coefficients, bias, threshold, status, comparison_cutoff))
     rank, recipe, coefficients, bias, threshold, status, comparison_cutoff = max(
         candidates, key=lambda candidate: candidate[0])
+    refit_evidence = {}
+    if (enable_refit and room_labels.sum() >= MIN_VALIDATION_POSITIVE
+            and (~room_labels).sum() >= MIN_VALIDATION_NEGATIVE and refit_selection_rooms(rows)):
+        selection = [item for item in rows if item[0].source.split == REFIT_SELECTION]
+        baseline = LinearScorer(recipe, coefficients, bias, threshold)
+        scorer, refit_evidence = refit_scorer(train, calibration, selection, weights, baseline, operating_point)
+        if scorer is not baseline:
+            recipe, coefficients, bias, threshold = scorer.recipe, scorer.weights, scorer.bias, scorer.cutoff
+            cal_scores, _ = measure(calibration, coefficients, bias)
+            room_scores = cal_scores[room_mask]
+            _, _, status = operating_point(cal_scores)
+            if status == "met" and not (
+                meets_quality(quality(cal_scores, cal_labels, threshold))
+                and meets_quality(quality(room_scores, room_labels, threshold), false_block_target=ROOM_FALSE_BLOCK_TARGET)
+            ):
+                status = "tradeoff"
+            comparison_cutoff, _, _ = operating_point(cal_scores, recall_target=SCORER_SELECTION_RECALL)
 
     def stats(items):
         return quality(*measure(items, coefficients, bias), threshold)
@@ -1272,6 +1529,8 @@ def fit(rows, *, hard_rivals=(), pronunciation=None, firmware_recipe=False):
         calibration_fit_rank=rank,
         sound_alikes=sound_alikes,
     )
+    if refit_evidence:
+        room_stats["refit_selection"] = refit_evidence
     room_stats["young_child_loud"] = {
         "snr_db": LOUD_ROOM_SNR,
         "threshold_calibration": stats(young_cal),
@@ -1425,11 +1684,17 @@ def main(argv=None) -> int:
         if len(examples) > len(base):
             variants.append((True, examples))
         for extra_rooms, variant in variants:
-            result = fit(variant, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe)
-            fits.append((strategy, decoder, extra_rooms, firmware_recipe, result))
-    strategy, decoder, extra_rooms, firmware_recipe, result = max(
+            result = fit(variant, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe,
+                         enable_refit=False)
+            fits.append((strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation))
+    strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation = max(
         fits, key=lambda row: profile_selection_rank(row[4][-1], row[2]),
     )
+    if any(w.source.split == REFIT_SELECTION for w in windows):
+        key = json.dumps(decoder, separators=(",", ":"))
+        chosen = [(window, feature) for window, feature in zip(windows, features[key], strict=True)
+                  if extra_rooms or not window.extra_hard_room]
+        result = fit(chosen, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe)
     coefficients, bias, cutoff, mode, cal, test, room = result
     room.pop("calibration_fit_rank")
     # The satellite profile has a fixed size limit. Keep the aggregate over
