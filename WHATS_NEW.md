@@ -1,2 +1,1 @@
-- **Improved on-device wake verifier training.** Both Trainers now try a conservative refit and a same-room sound-alike fit. Separate room replays check whether either fit blocks more false wakes while keeping genuine wakes. The Trainer keeps the current fit when the alternatives do not pass those checks.
-- **Works with existing verifier-capable satellite firmware.** Train a new MicroWakeWord bundle to get the updated verifier. The bundle and verifier use the existing formats.
+- **Community training reuses your downloaded datasets.** New and resumed NVIDIA Docker community jobs use the shared cache for negative audio, background audio, and room impulse responses. Each job still generates speech for its own wake phrase.

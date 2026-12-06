@@ -92,6 +92,43 @@ class CommunityTests(unittest.TestCase):
         self.assertEqual((moved / relative / "tools").resolve(), moved / "tools")
         self.assertEqual((moved / relative / "openwakeword/assets").resolve(), moved / "openwakeword/assets")
 
+    def test_docker_jobs_reuse_prepared_training_datasets(self):
+        prepared = self.data / "training_datasets/negative_datasets/speech/features.npy"
+        prepared.parent.mkdir(parents=True)
+        prepared.write_bytes(b"prepared")
+        workspace = prepare_workspace(self.data, self.worker.root, 12)
+        second = prepare_workspace(self.data, self.worker.root, 13)
+        self.assertEqual((workspace / "training_datasets").resolve(), prepared.parents[2])
+        self.assertEqual((second / prepared.relative_to(self.data)).read_bytes(), b"prepared")
+        self.receipt()
+        self.worker.cleanup()
+        self.assertEqual(prepared.read_bytes(), b"prepared")
+
+    def test_docker_job_can_resume_with_the_shared_cache_and_keep_its_old_data(self):
+        workspace = self.worker.root / "jobs/issue-12/data"
+        relative = Path("training_datasets/downloads/speech.zip")
+        for root, data in ((self.data, b"shared"), (workspace, b"partially staged")):
+            archive = root / relative
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(data)
+        self.assertEqual(prepare_workspace(self.data, self.worker.root, 12), workspace)
+        self.assertTrue((workspace / "training_datasets").is_symlink())
+        self.assertEqual((workspace / relative).read_bytes(), b"shared")
+        self.assertEqual(prepare_workspace(self.data, self.worker.root, 12), workspace)
+        backup, = workspace.parent.glob("previous-training-datasets-*")
+        self.assertEqual((backup / relative).read_bytes(), b"partially staged")
+
+    def test_docker_job_reuses_legacy_downloads_when_there_is_no_shared_cache(self):
+        workspace = self.worker.root / "jobs/issue-12/data"
+        relative = Path("training_datasets/downloads/speech.zip")
+        archive = workspace / relative
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(b"previous download")
+        self.assertEqual(prepare_workspace(self.data, self.worker.root, 12), workspace)
+        self.assertTrue((workspace / "training_datasets").is_symlink())
+        self.assertEqual((self.data / relative).read_bytes(), b"previous download")
+        self.assertEqual(archive.read_bytes(), b"previous download")
+
     def test_portable_github_cli_download_verifies_checksum_before_installing(self):
         import hashlib
         import zipfile

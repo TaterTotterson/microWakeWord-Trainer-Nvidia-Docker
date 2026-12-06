@@ -19,7 +19,7 @@ SUFFIXES = (".wake-bundle.json", ".esphome.json", ".tflite", ".oww.onnx",
 # are deliberately absent. Never traverse these links when measuring or cleaning.
 SHARED = (".venv", ".cache", "tts-envs", "voice-bank", "child-voices", "negative_datasets",
           "audioset", "audioset_16k", "fma", "fma_16k", "chime", "chime_16k", "mit_rirs",
-          "shared_feature_banks", "piper-sample-generator", "micro-wake-word", "cuda", "tools")
+          "training_datasets", "shared_feature_banks", "piper-sample-generator", "micro-wake-word", "cuda", "tools")
 JOB_ID = re.compile(r"issue-[1-9][0-9]*")
 
 
@@ -72,9 +72,19 @@ def prepare_workspace(data: Path, root: Path, issue: int) -> Path:
     links.append(("nanowakeword/feature_banks", "nanowakeword/feature_banks"))
     for relative, source in links:
         target = data / source
-        target.mkdir(parents=True, exist_ok=True)
         link = workspace / relative
         link.parent.mkdir(parents=True, exist_ok=True)
+        if relative == "training_datasets" and not link.is_symlink() and link.is_dir():
+            if target.exists() or target.is_symlink():
+                if not target.is_dir():
+                    raise ValueError(f"Invalid shared community cache: {relative}")
+                # Keep this job's old copy available for normal job cleanup.
+                backup = Path(tempfile.mkdtemp(prefix="previous-training-datasets-", dir=job))
+                link.rename(backup / link.name)
+            else:
+                # Make an existing private download reusable on fresh installs.
+                link.rename(target)
+        target.mkdir(parents=True, exist_ok=True)
         if link.is_symlink():
             if link.resolve() != target.resolve():
                 raise ValueError(f"Unexpected community input link: {relative}")
