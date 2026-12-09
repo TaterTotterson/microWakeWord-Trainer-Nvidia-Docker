@@ -1,4 +1,3 @@
-- **Improved MicroWakeWord calibration.** The Trainer searches shorter detection windows and mines a wider mix of background audio to find settings that keep genuine wakes and reduce false triggers.
-- **openWakeWord keeps the strongest training attempt.** Retries start with lighter negative weighting, and the Trainer compares each attempt on the same validation clips before choosing which model to publish.
-- **More informative wake verifier results.** Verifier candidates are compared on the same reserved room audio. Results show how many genuine wakes and false wakes pass both the detector and verifier.
-- **Wake bundles keep matching models and settings together.** Publishing checks that the detector, calibration, and verifier match, so Results reflects the model in the bundle.
+- **A new homepage for each wake word.** The live bundle, its version, and the Tater and ESPHome links are at the top. Wake-model and on-device verifier results are shown together.
+- **Browse earlier training runs.** Use the version dropdown or the Versions tab to see a saved run’s results and copy its version-specific JSON links.
+- **Make a saved version live.** Choose an eligible version and confirm. The existing live URLs serve that version, so you can switch back to a model you prefer without changing the URL.

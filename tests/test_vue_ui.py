@@ -13,7 +13,7 @@ class VueTrainerUiTests(unittest.TestCase):
 
     def test_word_deletion_lives_in_the_manage_tab(self) -> None:
         workspace = (REPO_ROOT / "frontend/src/components/WordWorkspace.vue").read_text(encoding="utf-8")
-        self.assertIn("{id:'manage',label:'Manage'}", workspace)
+        self.assertIn('{ id: "manage", label: "Manage" }', workspace)
         recordings = workspace.index("""v-else-if="tab === 'recordings'" """)
         manage = workspace.index("""v-else-if="tab === 'manage'" """)
         delete = workspace.index('@click="deleteSavedWord(word)"')
@@ -151,8 +151,9 @@ class VueTrainerUiTests(unittest.TestCase):
         types = (REPO_ROOT / "frontend" / "src" / "types.ts").read_text(encoding="utf-8")
 
         self.assertIn("ESPHome JSON", app)
-        self.assertIn("selected.value.esphome_json_url", app)
-        self.assertIn("Copy {{ item.key === 'bundle' ? 'bundle JSON URL' : 'ESPHome URL' }}", app)
+        self.assertIn("selected.esphome_json_url", app)
+        self.assertIn("copyWakeWord(liveLinks.esphome)", app)
+        self.assertIn("Copy ESPHome link", app)
         self.assertIn("esphome_json_url?: string", types)
 
     def test_wake_words_tab_exposes_boundary_model_urls(self) -> None:
@@ -176,11 +177,13 @@ class VueTrainerUiTests(unittest.TestCase):
         self.assertNotIn("startSession", browse)
         self.assertNotIn("useSavedWord", browse)
         self.assertIn("trainer.activeView = \"word\"", browse)
-        self.assertIn("publishSavedVersion(word, selected)", word)
-        self.assertIn("!selected?.restorable || trainer.training.running", word)
-        self.assertLess(word.index('class="json-link-grid"'), word.index("Raw model files"))
+        self.assertIn("publishSavedVersion(word, run)", word)
+        self.assertIn("!run.restorable || isLive(run) || !canChangePublication.value", word)
+        self.assertIn('@click="confirmPublish"', word)
+        self.assertLess(word.index("word-live-bundle"), word.index("Viewing version"))
+        self.assertLess(word.index("word-version-json"), word.index("Raw model files"))
         self.assertIn("/publish`", store)
-        self.assertIn("Compare with current", word)
+        self.assertIn("Compare with live version", word)
 
     def test_training_is_a_full_page_with_persistent_running_status(self) -> None:
         app = (REPO_ROOT / "frontend/src/TrainerApp.vue").read_text(encoding="utf-8")
