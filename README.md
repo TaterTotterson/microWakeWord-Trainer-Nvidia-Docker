@@ -70,7 +70,7 @@ That image uses the unofficial
 [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
 licensed **CC BY-NC 4.0**.
 
-To pin a release, use `:v49.4` or `:v49.4-blackwell` instead of a rolling tag.
+To pin a release, use `:v49.5` or `:v49.5-blackwell` instead of a rolling tag.
 To update, pull the chosen tag and recreate the container with the same data
 mount. The first training run downloads models and datasets and needs extra
 time and disk space; later runs reuse the cached files.

@@ -1,1 +1,4 @@
-- **Community training reuses your downloaded datasets.** New and resumed NVIDIA Docker community jobs use the shared cache for negative audio, background audio, and room impulse responses. Each job still generates speech for its own wake phrase.
+- **Improved MicroWakeWord calibration.** The Trainer searches shorter detection windows and mines a wider mix of background audio to find settings that keep genuine wakes and reduce false triggers.
+- **openWakeWord keeps the strongest training attempt.** Retries start with lighter negative weighting, and the Trainer compares each attempt on the same validation clips before choosing which model to publish.
+- **More informative wake verifier results.** Verifier candidates are compared on the same reserved room audio. Results show how many genuine wakes and false wakes pass both the detector and verifier.
+- **Wake bundles keep matching models and settings together.** Publishing checks that the detector, calibration, and verifier match, so Results reflects the model in the bundle.
