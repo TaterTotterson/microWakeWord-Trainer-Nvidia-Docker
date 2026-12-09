@@ -1,3 +1,3 @@
-- **A new homepage for each wake word.** The live bundle, its version, and the Tater and ESPHome links are at the top. Wake-model and on-device verifier results are shown together.
-- **Browse earlier training runs.** Use the version dropdown or the Versions tab to see a saved run’s results and copy its version-specific JSON links.
-- **Make a saved version live.** Choose an eligible version and confirm. The existing live URLs serve that version, so you can switch back to a model you prefer without changing the URL.
+- **Better checks for short and custom wake phrases.** For English training audio, the Trainer can keep a clip when Faster Whisper uses a different spelling but Kaldi confirms the intended pronunciation.
+- **Repeated phrases are caught earlier.** Kaldi checks for a second utterance of the phrase you entered. The Trainer filters static and silence before accepting generated audio.
+- **The pronunciation check runs locally.** The Trainer downloads and caches the shared Kaldi model and runtime on the first English training run. Existing audio checks support other training languages.

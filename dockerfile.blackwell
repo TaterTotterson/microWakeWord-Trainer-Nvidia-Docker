@@ -14,7 +14,7 @@ ENV MWW_BLACKWELL_TF_WHEEL_URL=https://github.com/chivitiH/tensorflow-blackwell-
 RUN apt-get update && apt-get install -y --no-install-recommends \
     software-properties-common ca-certificates curl git gh procps wget unzip patch \
     ninja-build build-essential cmake pkg-config nano less libgomp1 \
-    ffmpeg sox libsox-fmt-all libsndfile1 espeak-ng \
+    ffmpeg sox libsox-fmt-all libsndfile1 espeak-ng perl \
  && add-apt-repository -y ppa:deadsnakes/ppa \
  && apt-get update \
  && apt-get install -y --no-install-recommends \

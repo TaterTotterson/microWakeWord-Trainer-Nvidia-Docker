@@ -430,3 +430,5 @@ Built on top of:
 - Rhasspy's pronunciation dictionary is based on Reece Dunn's American English
   Pronunciation Dictionary (AmEPD).
   [Dictionary credits and notices](../room_verifier_assets/PRONUNCIATION-SOURCE.md)
+- Generated-speech QA uses the full Rhasspy Kaldi model and Voice Incubator's
+  grammar scoring. [Trainer QA credits and runtime](../room_verifier_assets/KALDI-TRAINER-QA.md)

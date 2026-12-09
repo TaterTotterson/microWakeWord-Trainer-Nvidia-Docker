@@ -1428,7 +1428,7 @@ class Generator(BalancedVoiceGeneration):
                 engine,
             ]
         if not semantic:
-            command.append("--speech-only")
+            command.extend(("--speech-only", "--detect-repeats"))
         run(command, env=self._reference_qa_environment(Path(command[0])))
         results = [
             json.loads(line)

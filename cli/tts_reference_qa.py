@@ -264,6 +264,11 @@ def parse_args() -> argparse.Namespace:
         help="Use VAD only; intended for fast corpus-wide decoder-collapse filtering.",
     )
     parser.add_argument(
+        "--detect-repeats",
+        action="store_true",
+        help="Run the Kaldi repeat check during an otherwise acoustic-only generated-sample pass.",
+    )
+    parser.add_argument(
         "--profile",
         choices=tuple(ACOUSTIC_LIMITS),
         help="Apply strict provider-specific corpus safety limits.",
@@ -288,20 +293,24 @@ def qa_cpu_threads(device: str, workers: int) -> int:
     return min(4, max(1, budget // workers))
 
 
-def check_entry(entry, vad_model, whisper_model, args, language, semantic_checked):
+def check_entry(entry, vad_model, whisper_model, args, language, semantic_checked, acoustic=None):
     path = Path(entry["path"])
-    try:
-        detected_speech_ratio = speech_ratio(path, vad_model)
-        metrics = acoustic_metrics(path)
-    except Exception as error:
-        return {"id": entry["id"], "accepted": False,
-                "reason": f"speech_detection_failed: {error}", "transcript": "",
-                "similarity": 0.0, "speech_ratio": 0.0, "semantic_checked": semantic_checked}
     acoustic_reason = "accepted"
-    if args.profile:
-        acoustic_reason = acoustic_rejection_reason(
-            metrics, detected_speech_ratio, args.profile,
-            float(entry.get("minimum_duration", 0.25)), float(entry.get("maximum_duration", 5.0)))
+    if acoustic is None:
+        try:
+            detected_speech_ratio = speech_ratio(path, vad_model)
+            metrics = acoustic_metrics(path)
+        except Exception as error:
+            return {"id": entry["id"], "accepted": False,
+                    "reason": f"speech_detection_failed: {error}", "transcript": "",
+                    "similarity": 0.0, "speech_ratio": 0.0, "semantic_checked": semantic_checked}
+        if args.profile:
+            acoustic_reason = acoustic_rejection_reason(
+                metrics, detected_speech_ratio, args.profile,
+                float(entry.get("minimum_duration", 0.25)), float(entry.get("maximum_duration", 5.0)))
+    else:
+        detected_speech_ratio = acoustic["speech_ratio"]
+        metrics = acoustic["acoustic_metrics"]
     transcript, similarity = "", 0.0
     if acoustic_reason != "accepted":
         accepted, reason = False, acoustic_reason
@@ -310,8 +319,12 @@ def check_entry(entry, vad_model, whisper_model, args, language, semantic_checke
             str(path), language=language, beam_size=1, condition_on_previous_text=False)
         transcript = re.sub(r"\s+", " ", " ".join(str(segment.text or "").strip() for segment in segments)).strip()
         similarity = phrase_similarity(transcript, args.phrase)
-        accepted = transcript_matches_phrase(transcript, args.phrase)
-        reason = "accepted" if accepted else semantic_rejection_reason(transcript, args.phrase, detected_speech_ratio)
+        if getattr(args, "speech_only", False):
+            accepted = semantic_rejection_reason(transcript, args.phrase, detected_speech_ratio) != "repeated_phrase"
+            reason = "accepted" if accepted else "repeated_phrase"
+        else:
+            accepted = transcript_matches_phrase(transcript, args.phrase)
+            reason = "accepted" if accepted else semantic_rejection_reason(transcript, args.phrase, detected_speech_ratio)
     else:
         accepted = True if args.profile else detected_speech_ratio >= MIN_SPEECH_RATIO
         reason = "accepted" if accepted else "no_speech_detected"
@@ -321,14 +334,16 @@ def check_entry(entry, vad_model, whisper_model, args, language, semantic_checke
             "semantic_checked": semantic_checked}
 
 
-def check_entries(entries, vad_factory, whisper_model, args, language, semantic_checked, workers):
+def check_entries(entries, vad_factory, whisper_model, args, language, semantic_checked, workers, acoustics=None):
     # VAD carries recurrent state. Each thread owns its own VAD instance;
     # CTranslate2's inter-worker pool safely shares the Whisper weights.
     local = threading.local()
     def check(entry):
-        if not hasattr(local, "vad"):
+        acoustic = acoustics[entry["id"]] if acoustics is not None else None
+        if acoustic is None and not hasattr(local, "vad"):
             local.vad = vad_factory()
-        return check_entry(entry, local.vad, whisper_model, args, language, semantic_checked)
+        return check_entry(entry, getattr(local, "vad", None), whisper_model, args, language,
+                           semantic_checked, acoustic)
     results = []
     if workers == 1:
         iterator, executor = map(check, entries), None
@@ -346,26 +361,54 @@ def check_entries(entries, vad_factory, whisper_model, args, language, semantic_
     return results
 
 
-def main() -> int:
-    args = parse_args()
-    entries = [
-        json.loads(line)
-        for line in args.input_jsonl.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    from silero_vad import load_silero_vad
+def speech_qa(entries, args, language, vad_factory):
+    workers = qa_workers("cpu")
+    kaldi = None
+    decisions = {}
+    acoustic_rows = None
+    if args.profile and (not args.speech_only or args.detect_repeats):
+        try:
+            from kaldi_tts_qa import PhraseQA
 
-    language = args.language.strip().lower().split("_", 1)[0]
+            # The same model cache backs local and isolated community jobs.
+            cache = Path(os.environ.get("HF_HOME") or args.download_root) / "trainer-speech-qa"
+            kaldi = PhraseQA.create(args.phrase, language, cache)
+            if kaldi is not None:
+                acoustic = check_entries(entries, vad_factory, None, args, language, False, workers)
+                acoustic_rows = {result["id"]: result for result in acoustic}
+                candidates = [entry for entry in entries if acoustic_rows[entry["id"]]["accepted"]]
+                decisions = kaldi.check(candidates, read_resampled_audio) if candidates else {}
+                repeats = sum(reason == "repeated_phrase" for _, reason, _ in decisions.values())
+                print(f"Speech QA: Kaldi checked {len(candidates)} clip(s), rejected {repeats} repeat(s)", flush=True)
+        except Exception as error:
+            print(f"Speech QA: Kaldi unavailable, using the regular QA check ({error})", flush=True)
+            kaldi = None
+            decisions = {}
+            acoustic_rows = None
+
     try:
         from faster_whisper.tokenizer import _LANGUAGE_CODES
 
-        semantic_checked = not args.speech_only and language in set(_LANGUAGE_CODES)
-    except Exception:
-        semantic_checked = False
+        whisper_supported = language in set(_LANGUAGE_CODES)
+    except ImportError:
+        whisper_supported = False
+    semantic_checked = not args.speech_only and whisper_supported
+
+    if acoustic_rows is None:
+        pending = entries
+    else:
+        for identifier, (accepted, reason, transcript) in decisions.items():
+            if not accepted:
+                acoustic_rows[identifier].update(accepted=False, reason=reason, transcript=transcript)
+        pending = [
+            entry for entry in entries
+            if acoustic_rows[entry["id"]]["accepted"]
+            and (semantic_checked or (args.detect_repeats and entry["id"] not in decisions))
+        ]
 
     whisper_model = None
-    workers = qa_workers("cpu")
-    if semantic_checked:
+    use_whisper = semantic_checked or (args.detect_repeats and whisper_supported)
+    if use_whisper and pending:
         import ctranslate2
         from faster_whisper import WhisperModel
 
@@ -385,8 +428,41 @@ def main() -> int:
             download_root=str(args.download_root),
         )
 
-    results = check_entries(entries, lambda: load_silero_vad(onnx=True), whisper_model,
-                            args, language, semantic_checked, workers)
+    results = []
+    if pending and (use_whisper or acoustic_rows is None):
+        results = check_entries(
+            pending, vad_factory, whisper_model, args, language, semantic_checked, workers, acoustic_rows,
+        )
+    if acoustic_rows is None:
+        return results
+
+    recovered = 0
+    for result in results:
+        identifier = result["id"]
+        if (result["reason"] == "phrase_mismatch" and decisions.get(identifier, (False,))[0]
+                and kaldi.confirms_spelling(result["transcript"])):
+            result.update(accepted=True, reason="kaldi_pronunciation_match")
+            recovered += 1
+        acoustic_rows[identifier] = result
+    if semantic_checked:
+        for result in acoustic_rows.values():
+            result["semantic_checked"] = True
+    if recovered:
+        print(f"Speech QA: Kaldi recovered {recovered} clip(s) with a matching pronunciation", flush=True)
+    return [acoustic_rows[entry["id"]] for entry in entries]
+
+
+def main() -> int:
+    args = parse_args()
+    entries = [
+        json.loads(line)
+        for line in args.input_jsonl.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    from silero_vad import load_silero_vad
+
+    language = re.split(r"[-_]", args.language.strip().lower(), maxsplit=1)[0]
+    results = speech_qa(entries, args, language, lambda: load_silero_vad(onnx=True))
 
     args.output_jsonl.parent.mkdir(parents=True, exist_ok=True)
     with args.output_jsonl.open("w", encoding="utf-8") as stream:
