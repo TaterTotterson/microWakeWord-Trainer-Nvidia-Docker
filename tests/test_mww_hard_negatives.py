@@ -123,6 +123,19 @@ class MiningTests(unittest.TestCase):
                 run.assert_not_called()
             self.assertEqual(args.model.read_bytes(), b"baseline model")
 
+    def test_balances_large_and_small_background_sources(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            large = Path(temporary).resolve() / "large"
+            small = Path(temporary).resolve() / "small"
+            for directory, total in ((large, 20), (small, 2)):
+                directory.mkdir()
+                for index in range(total):
+                    (directory / f"{index}.wav").touch()
+
+            inventory = mining.inventory([large, small, small])
+            self.assertEqual(len(inventory), 22)
+            self.assertEqual([Path(row["path"]).parent for row in inventory[:4]], [large, small, large, small])
+
     def test_scan_obeys_audio_candidate_and_per_file_limits(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

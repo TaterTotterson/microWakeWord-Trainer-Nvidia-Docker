@@ -778,6 +778,10 @@ def capture_windows(args, generated: list[Path], cutoff: float, window: int,
         if digest in seen:
             return
         seen.add(digest)
+        if source.split == "test" and condition == "room":
+            variant = "extra" if extra_hard_room else "base"
+            outcome = "genuine" if source.label else "negative"
+            counts[f"test_room_{variant}_{outcome}_clips"] += 1
         if len(signal) < 4800:
             signal = np.pad(signal, (0, 4800 - len(signal)))
         model = Model(str(args.detector))
@@ -1091,6 +1095,34 @@ def profile_selection_rank(room, extra_rooms):
     # Keep the existing quality gate first. Each supported sound-alike, voice
     # and room has equal influence within its group at the recall ceiling.
     return aggregate[0], balanced if balanced is not None else -1.0, *aggregate[1:], not extra_rooms
+
+
+def shared_room_quality(selection, result):
+    weights, bias, cutoff = result[:3]
+    scores = np.asarray([feature @ weights + bias for _, feature in selection])
+    labels = np.asarray([window.source.label for window, _ in selection], dtype=bool)
+    return quality(scores, labels, cutoff)
+
+
+def shared_room_rank(stats):
+    recall = stats["genuine_wakes_kept"] / stats["genuine_wakes"]
+    eligible = recall >= MIN_GENUINE_RECALL
+    return eligible, stats["false_wakes_blocked"] if eligible else recall, recall
+
+
+def detector_and_verifier_room_quality(counts, held_out, *, extra_rooms):
+    def total(label):
+        base = counts.get(f"test_room_base_{label}_clips", 0)
+        return base + (counts.get(f"test_room_extra_{label}_clips", 0) if extra_rooms else 0)
+
+    return {
+        "genuine_clips": total("genuine"),
+        "negative_clips": total("negative"),
+        "detector_genuine_wakes": held_out["genuine_wakes"],
+        "detector_false_wakes": held_out["false_wakes"],
+        "genuine_wakes_passed": held_out["genuine_wakes_kept"],
+        "false_wakes_passed": held_out["false_wakes"] - held_out["false_wakes_blocked"],
+    }
 
 
 def quality(scores: np.ndarray, labels: np.ndarray, threshold: float) -> dict:
@@ -1674,6 +1706,20 @@ def main(argv=None) -> int:
             print(f"Room verifier replay: {index}/{len(windows)} acoustic windows", flush=True)
     fits = []
     features = {}
+    selection_indices = [index for index, window in enumerate(windows) if window.source.split == REFIT_SELECTION]
+    common_rooms = refit_selection_rooms(list(zip(windows, costs, strict=True)))
+
+    def selection_for(decoder):
+        key = json.dumps(decoder, separators=(",", ":"))
+        return [(windows[index], features[key][index]) for index in selection_indices]
+
+    def candidate_rank(row):
+        _, decoder, extra_rooms, _, result, _, _ = row
+        fallback = profile_selection_rank(result[-1], extra_rooms)
+        if not common_rooms:
+            return fallback
+        return (*shared_room_rank(shared_room_quality(selection_for(decoder), result)), *fallback)
+
     for strategy, rivals, decoder, pronunciation, firmware_recipe in options:
         key = json.dumps(decoder, separators=(",", ":"))
         if key not in features:
@@ -1687,16 +1733,24 @@ def main(argv=None) -> int:
             result = fit(variant, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe,
                          enable_refit=False)
             fits.append((strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation))
-    strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation = max(
-        fits, key=lambda row: profile_selection_rank(row[4][-1], row[2]),
-    )
-    if any(w.source.split == REFIT_SELECTION for w in windows):
-        key = json.dumps(decoder, separators=(",", ":"))
-        chosen = [(window, feature) for window, feature in zip(windows, features[key], strict=True)
-                  if extra_rooms or not window.extra_hard_room]
-        result = fit(chosen, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe)
+
+    if common_rooms:
+        # Try refits for the strongest measured candidates. They all use the
+        # exact same held-out rooms, with final test rooms kept independent.
+        finalists = sorted(fits, key=candidate_rank, reverse=True)[:3]
+        for strategy, decoder, extra_rooms, firmware_recipe, _, rivals, pronunciation in finalists:
+            key = json.dumps(decoder, separators=(",", ":"))
+            chosen = [(window, feature) for window, feature in zip(windows, features[key], strict=True)
+                      if extra_rooms or not window.extra_hard_room]
+            result = fit(chosen, hard_rivals=rivals, pronunciation=pronunciation, firmware_recipe=firmware_recipe)
+            fits.append((strategy, decoder, extra_rooms, firmware_recipe, result, rivals, pronunciation))
+
+    strategy, decoder, extra_rooms, firmware_recipe, result, _, _ = max(fits, key=candidate_rank)
     coefficients, bias, cutoff, mode, cal, test, room = result
     room.pop("calibration_fit_rank")
+    if common_rooms:
+        room["shared_room_selection"] = shared_room_quality(selection_for(decoder), result)
+    room["detector_and_verifier"] = detector_and_verifier_room_quality(counts, room["held_out"], extra_rooms=extra_rooms)
     # The satellite profile has a fixed size limit. Keep the aggregate over
     # every eligible phrase and include details for the largest misses.
     for phase in ("threshold_calibration", "held_out"):

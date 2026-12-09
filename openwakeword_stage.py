@@ -25,7 +25,7 @@ from shared_feature_bank import FEATURE_BANK_FILENAME, ensure_shared_negative_fe
 
 
 OWW_TRAINER_REPOSITORY = "https://github.com/TaterTotterson/openWakeWord-Trainer.git"
-OWW_TRAINER_REVISION = "8552177db7a6044e4b701c393ade063dd48dbad5"
+OWW_TRAINER_REVISION = "4bfce98b8dc27b197f149243d99621f1c6d75314"
 OWW_BUNDLE_SUFFIX = BUNDLE_SUFFIX
 OWW_METADATA_SUFFIX = ".oww.json"
 OWW_FEATURE_CACHE_POLICY = "cpu-onnx-v2"
@@ -95,6 +95,17 @@ def _apply_feature_cache_policy(oww_root: Path, safe_word: str, *, log=lambda _l
         )
 
 
+def _apply_companion_quality_patch(root: Path) -> None:
+    patch_file = Path(__file__).with_name("openwakeword-quality.patch")
+    command = ["git", "-C", str(root), "apply"]
+    applied = subprocess.run(
+        [*command, "--reverse", "--check", str(patch_file)],
+        capture_output=True,
+    )
+    if applied.returncode != 0:
+        subprocess.run([*command, str(patch_file)], check=True)
+
+
 def ensure_openwakeword_trainer(
     data_dir: Path,
     *,
@@ -114,9 +125,11 @@ def ensure_openwakeword_trainer(
         or (Path(data_dir).resolve() / "tools" / "openwakeword-trainer")
     ).expanduser().resolve()
     revision_file = root / ".tater-pinned-revision"
+    cache_revision = f"{OWW_TRAINER_REVISION}:{sha256_file(Path(__file__).with_name('openwakeword-quality.patch'))}"
     if _valid_trainer_root(root):
         try:
-            if revision_file.read_text(encoding="utf-8").strip() == OWW_TRAINER_REVISION:
+            if revision_file.read_text(encoding="utf-8").strip() == cache_revision:
+                _apply_companion_quality_patch(root)
                 return root
         except OSError:
             pass
@@ -125,17 +138,28 @@ def ensure_openwakeword_trainer(
     temp_root = Path(tempfile.mkdtemp(prefix="openwakeword-trainer-", dir=str(root.parent)))
     checkout = temp_root / "checkout"
     try:
-        log("→ Downloading the pinned Tater openWakeWord trainer (first dual-model run only)")
+        cached_ref = subprocess.run(
+            ["git", "-C", str(root), "cat-file", "-e", f"{OWW_TRAINER_REVISION}^{{commit}}"],
+            capture_output=True,
+        )
+        source = str(root) if cached_ref.returncode == 0 else OWW_TRAINER_REPOSITORY
+        log("→ Preparing the pinned Tater openWakeWord trainer")
         subprocess.run(
-            ["git", "clone", "--quiet", "--no-checkout", OWW_TRAINER_REPOSITORY, str(checkout)],
+            ["git", "clone", "--quiet", "--no-checkout", source, str(checkout)],
             check=True,
         )
+        if source != OWW_TRAINER_REPOSITORY:
+            subprocess.run(
+                ["git", "-C", str(checkout), "remote", "set-url", "origin", OWW_TRAINER_REPOSITORY],
+                check=True,
+            )
         subprocess.run(
             ["git", "-C", str(checkout), "checkout", "--quiet", "--detach", OWW_TRAINER_REVISION],
             check=True,
         )
+        _apply_companion_quality_patch(checkout)
         revision_file_in_checkout = checkout / revision_file.name
-        revision_file_in_checkout.write_text(OWW_TRAINER_REVISION + "\n", encoding="utf-8")
+        revision_file_in_checkout.write_text(cache_revision + "\n", encoding="utf-8")
         if not _valid_trainer_root(checkout):
             raise RuntimeError("Pinned openWakeWord trainer checkout is incomplete")
 
@@ -144,7 +168,12 @@ def ensure_openwakeword_trainer(
             shutil.rmtree(backup)
         if root.exists():
             root.rename(backup)
-        checkout.rename(root)
+        try:
+            checkout.rename(root)
+        except OSError:
+            if backup.exists():
+                backup.rename(root)
+            raise
         if backup.exists():
             shutil.rmtree(backup)
     finally:

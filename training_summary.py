@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from wake_bundle import verifier_matches_detector
+
 
 MODEL_LABELS = {
     "boundary": "Wake boundary",
@@ -132,6 +134,16 @@ def build_verifier_summary(
             or not isinstance(detector, Mapping) or not detector.get("model_sha256")):
         return None
 
+    model_name = str(detector.get("model") or "")
+    if model_name:
+        model_path = artifact_dir / model_name
+        try:
+            if (Path(model_name).name != model_name or model_path.is_symlink()
+                    or hashlib.sha256(model_path.read_bytes()).hexdigest() != detector["model_sha256"]):
+                return None
+        except OSError:
+            return None
+
     path = artifact_dir / filename
     if path.is_symlink() or not path.is_file():
         return None
@@ -148,7 +160,7 @@ def build_verifier_summary(
     if (not isinstance(profile, dict) or profile.get("type") != "phone_path_verifier"
             or profile.get("version") != 1
             or profile.get("detector_sha256") != descriptor.get("detector_sha256")
-            or profile.get("detector_sha256") != detector["model_sha256"]):
+            or not verifier_matches_detector(profile, detector)):
         return None
 
     mode = profile.get("recommended_mode")
@@ -174,6 +186,13 @@ def build_verifier_summary(
         _verifier_count_metric(child.get("held_out"), "Young-child wakes kept in loud room mixes",
                                "genuine_wakes_kept", "genuine_wakes"),
     ]
+    pipeline = room.get("detector_and_verifier")
+    holdout_metrics.extend((
+        _verifier_count_metric(pipeline, "Genuine room wakes passed by both stages",
+                               "genuine_wakes_passed", "genuine_clips"),
+        _verifier_count_metric(pipeline, "False room wakes passed by both stages",
+                               "false_wakes_passed", "negative_clips"),
+    ))
     metrics = [metric for metric in holdout_metrics if metric is not None]
     message = "Scores from held-out audio that the Trainer used to evaluate this verifier."
     if not metrics:

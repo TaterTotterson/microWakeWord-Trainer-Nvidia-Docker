@@ -16,7 +16,7 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 import yaml
 
-DEFAULT_WINDOW_SIZES = [5, 6, 7]
+DEFAULT_WINDOW_SIZES = [3, 4, 5, 6, 7]
 DEFAULT_TARGET_FAPH = float(os.environ.get("MWW_CALIBRATION_TARGET_FAPH", "0.25"))
 DEFAULT_COOLDOWN_SLICES = int(os.environ.get("MWW_CALIBRATION_COOLDOWN_SLICES", "25"))
 DEFAULT_POSITIVE_SKIP_SLICES = int(
@@ -192,6 +192,8 @@ def _select_best_candidate(
     candidates: list[dict[str, float]],
     target_faph: float,
     recall_margin: float = DEFAULT_RECALL_MARGIN,
+    *,
+    prefer_quality_tiers: bool = True,
 ) -> tuple[dict[str, float], float]:
     if not candidates:
         raise ValueError("at least one calibration candidate is required")
@@ -209,6 +211,19 @@ def _select_best_candidate(
             if candidate["false_accepts_per_hour"] <= limit + 1e-9:
                 return index
         return len(fallback_limits)
+
+    if prefer_quality_tiers:
+        # Search the rated operating points before applying the narrow recall
+        # margin. An extra fraction of recall should not hide a passing point.
+        for recall_min, faph_max in ((0.95, target_faph), (0.90, max(1.0, target_faph))):
+            within_grade = [
+                row for row in candidates
+                if row["recall"] >= recall_min
+                and row["false_accepts_per_hour"] <= faph_max + 1e-9
+            ]
+            if within_grade:
+                candidates = within_grade
+                break
 
     # Preserve recall across tiers too: a cutoff that never wakes must not win
     # simply because it has zero false accepts.
@@ -340,7 +355,7 @@ def calibration_identity(args: argparse.Namespace) -> str:
         for directory in ("validation", "validation_ambient", "testing", "testing_ambient")
         for path in sorted((Path(feature.get("features_dir", "")) / directory).rglob("*")) if path.is_file()
     ]
-    payload["policy"] = "near-miss-calibration-v1"
+    payload["policy"] = "quality-tier-calibration-v2" if args.include_near_misses else "near-miss-calibration-v1"
     payload["stream_reset_policy"] = STREAM_RESET_POLICY
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
@@ -471,6 +486,7 @@ def main() -> int:
             window_candidates,
             args.target_faph,
             args.recall_margin,
+            prefer_quality_tiers=args.include_near_misses,
         )
         best_by_window.append(best_window)
         print(
@@ -487,6 +503,7 @@ def main() -> int:
         candidates,
         args.target_faph,
         args.recall_margin,
+        prefer_quality_tiers=args.include_near_misses,
     )
     if best["false_accepts_per_hour"] > args.target_faph + 1e-9:
         print(

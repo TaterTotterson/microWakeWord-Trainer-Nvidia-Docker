@@ -21,6 +21,48 @@ from wake_word_library import record_run
 from wake_word_versions import artifact_path, publish_version, published_run_id, validate_version
 
 
+class TrainingPublicationTests(unittest.TestCase):
+    def test_completed_output_updates_model_metadata_and_profile_together(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            data = Path(temporary)
+            published = data / "trained_wake_words"
+            latest = data / "output/new"
+            old = data / "output/old"
+            for folder in (latest, old, published):
+                folder.mkdir(parents=True)
+            for folder, raw, window in ((old, b"old-detector", 5), (latest, b"new-detector", 3)):
+                (folder / "hey_tater.tflite").write_bytes(raw)
+                (folder / "hey_tater.boundary.tflite").write_bytes(b"boundary " + raw)
+                (folder / "hey_tater.json").write_text(json.dumps({
+                    "type": "micro", "wake_word": "Hey Tater", "model": "hey_tater.tflite",
+                    "micro": {"probability_cutoff": .98, "sliding_window_size": window},
+                    "calibration": {"recall": .953, "false_accepts_per_hour": .1 if window == 3 else 1.45},
+                }))
+                (folder / "hey_tater.verifier.json").write_text(json.dumps({
+                    "type": "phone_path_verifier", "version": 1, "wake_word": "Hey Tater",
+                    "detector_sha256": hashlib.sha256(raw).hexdigest(),
+                    "acoustic_sha256": "a" * 64, "recommended_mode": "observe",
+                    "detector_policy": {"threshold": .98, "sliding_window": window},
+                }))
+            with (patch.object(trainer, "DATA_DIR", data),
+                  patch.object(trainer, "ROOT_DIR", data),
+                  patch.object(trainer, "TRAINED_WAKE_WORDS_DIR", published)):
+                trainer._sync_trained_wake_word_artifacts(completed_metadata=old / "hey_tater.json")
+                # A fresh boundary/companion write can make the live manifest
+                # newer than the completed detector and its JSON.
+                manifest = published / "hey_tater.wake-bundle.json"
+                future = (latest / "hey_tater.json").stat().st_mtime + 60
+                os.utime(manifest, (future, future))
+                trainer._sync_trained_wake_word_artifacts(completed_metadata=latest / "hey_tater.json")
+                bundle = json.loads(manifest.read_text())
+                detector = bundle["micro_wake_word"]
+                self.assertEqual(detector["calibration"]["false_accepts_per_hour"], .1)
+                self.assertEqual(detector["micro"]["sliding_window_size"], 3)
+                self.assertEqual(detector["model_sha256"], bundle["wake_verifier"]["detector_sha256"])
+                self.assertEqual((published / "hey_tater.tflite").read_bytes(), b"new-detector")
+                self.assertEqual((published / "hey_tater.boundary.tflite").read_bytes(), b"boundary new-detector")
+
+
 class WakeWordVersionTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

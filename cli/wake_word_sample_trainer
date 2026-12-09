@@ -666,7 +666,7 @@ run_calibration() {
       --include-near-misses --reuse-matching \
       --target-faph "${MWW_CALIBRATION_TARGET_FAPH:-0.25}" \
       --recall-margin "${MWW_CALIBRATION_RECALL_MARGIN:-0.005}" \
-      --window-sizes "${MWW_CALIBRATION_WINDOW_SIZES:-5,6,7}" \
+      --window-sizes "${MWW_CALIBRATION_WINDOW_SIZES:-3,4,5,6,7}" \
       --cutoff-min "${MWW_CALIBRATION_CUTOFF_MIN:-0.90}" \
       --cutoff-max "${MWW_CALIBRATION_CUTOFF_MAX:-1.00}"
 }
@@ -863,6 +863,7 @@ json_path="${OUTPUT_DIR}/${wake_word_filename}.json"
 export WAKE_WORD_TITLE LANGUAGE JSON_PATH="${json_path}" TFLITE_FILENAME="${tflite_filename}" CALIBRATION_PATH="${calibration_path}" BOUNDARY_CALIBRATION_PATH="${boundary_calibration_path}"
 echo "📦 Packaging final model artifacts…"
 "${PYTHON_BIN:-python}" - <<'PY'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -887,6 +888,12 @@ if calibration_path.exists():
         )
     except Exception as exc:
         print(f"⚠️ Failed to read detector calibration ({exc}); using defaults.")
+
+detector_hash = calibration.get("model_sha256")
+if detector_hash and hashlib.sha256(
+    (json_path.parent / os.environ["TFLITE_FILENAME"]).read_bytes()
+).hexdigest() != detector_hash:
+    raise SystemExit("Detector calibration belongs to a different MicroWakeWord model")
 
 boundary_path = Path(os.environ.get("BOUNDARY_CALIBRATION_PATH", ""))
 boundary_threshold = 0.80

@@ -228,6 +228,16 @@ def delete_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: st
 def publish_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: str) -> dict[str, Any]:
     """Validate everything before replacing files; roll back failed publication."""
     run, _ = validate_version(data_dir, safe_word, run_id)
+    names = list(run.get("artifacts") or [])
+    sources = {name: artifact_path(data_dir, safe_word, run_id, name) for name in names}
+    install_bundle_artifacts(
+        trained_dir, sources, lambda: mark_published(data_dir, trained_dir, safe_word, run_id)
+    )
+    return run
+
+
+def install_bundle_artifacts(trained_dir: Path, sources: Mapping[str, Path], commit=None) -> None:
+    """Install a prevalidated bundle, rolling back if any file cannot be replaced."""
     target = Path(trained_dir).resolve()
     target.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".version-", dir=target) as temporary:
@@ -235,25 +245,22 @@ def publish_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: s
         backup = Path(temporary) / "backup"
         stage.mkdir()
         backup.mkdir()
-        names = []
-        for name in run.get("artifacts", []):
-            source = artifact_path(data_dir, safe_word, run_id, name)
-            shutil.copy2(source, stage / name)
+        names = sorted(sources, key=lambda name: name.endswith(".wake-bundle.json"))
+        for name in names:
             destination = target / name
             if destination.is_symlink():
                 raise ValueError("Published artifacts must not be symbolic links.")
+            shutil.copy2(sources[name], stage / name)
             if destination.exists():
                 shutil.copy2(destination, backup / name)
-            names.append(name)
-        # Publish the manifest last. Keep unreferenced files: removing them is
-        # unnecessary and could invalidate an existing consumer's cached JSON.
-        names.sort(key=lambda name: name.endswith(".wake-bundle.json"))
+        # Publish the manifest last. Retain files referenced by cached bundles.
         replaced = []
         try:
             for name in names:
                 os.replace(stage / name, target / name)
                 replaced.append(name)
-            mark_published(data_dir, target, safe_word, run_id)
+            if commit is not None:
+                commit()
         except Exception:
             for name in reversed(replaced):
                 if (backup / name).exists():
@@ -261,4 +268,3 @@ def publish_version(data_dir: Path, trained_dir: Path, safe_word: str, run_id: s
                 else:
                     (target / name).unlink(missing_ok=True)
             raise
-    return run

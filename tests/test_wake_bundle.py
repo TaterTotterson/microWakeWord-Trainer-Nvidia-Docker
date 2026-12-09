@@ -3,10 +3,36 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from wake_bundle import bundle_catalog_fields, migrate_legacy_micro_manifest, publish_micro_wake_word, publish_nano_wake_word, publish_open_wake_word, publish_wake_boundary
+from wake_bundle import (
+    bundle_catalog_fields, load_bundle, migrate_legacy_micro_manifest, publish_micro_wake_word,
+    publish_nano_wake_word, publish_open_wake_word, publish_wake_boundary, publish_wake_verifier,
+)
 
 
 class WakeBundleTests(unittest.TestCase):
+    def test_recalibrating_same_detector_drops_verifier_with_old_window(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            model = root / "hey_tater.tflite"
+            model.write_bytes(b"weights")
+            metadata = {"micro": {"probability_cutoff": .98, "sliding_window_size": 5}}
+            params = dict(trained_dir=root, safe_word="hey_tater", phrase="Hey Tater",
+                          metadata=metadata, model_path=model)
+            publish_micro_wake_word(**params)
+            bundle = load_bundle(root, "hey_tater")
+            profile = root / "hey_tater.verifier.json"
+            profile.write_text(json.dumps({
+                "type": "phone_path_verifier", "version": 1, "wake_word": "Hey Tater",
+                "detector_sha256": bundle["micro_wake_word"]["model_sha256"],
+                "acoustic_sha256": "a" * 64, "recommended_mode": "observe",
+                "detector_policy": {"threshold": .98, "sliding_window": 5},
+            }))
+            publish_wake_verifier(trained_dir=root, safe_word="hey_tater", model_path=profile)
+            self.assertIn("wake_verifier", load_bundle(root, "hey_tater"))
+            metadata["micro"]["sliding_window_size"] = 3
+            publish_micro_wake_word(**params)
+            self.assertNotIn("wake_verifier", load_bundle(root, "hey_tater"))
+
     def test_public_bundle_omits_private_training_paths_and_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

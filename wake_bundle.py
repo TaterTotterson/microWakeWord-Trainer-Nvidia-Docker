@@ -194,6 +194,25 @@ def prune_unreferenced_companion_artifacts(trained_dir: Path, safe_word: str, bu
         except FileNotFoundError:
             pass
 
+def verifier_matches_detector(profile: Mapping[str, Any], detector: Mapping[str, Any]) -> bool:
+    """Check the weights and, when recorded, the detector's trigger settings."""
+    if not detector.get("model_sha256") or profile.get("detector_sha256") != detector["model_sha256"]:
+        return False
+    policy = profile.get("detector_policy")
+    if not isinstance(policy, Mapping):
+        return True
+    native = detector.get("tater_native")
+    native = native if isinstance(native, Mapping) else {}
+    micro = detector.get("micro")
+    micro = micro if isinstance(micro, Mapping) else {}
+    threshold = native.get("wake_threshold", micro.get("probability_cutoff"))
+    window = native.get("wake_sliding_window", micro.get("sliding_window_size"))
+    return (
+        (threshold is None or policy.get("threshold", threshold) == threshold)
+        and (window is None or policy.get("sliding_window", window) == window)
+    )
+
+
 def publish_micro_wake_word(*, trained_dir: Path, safe_word: str, phrase: str, metadata: Mapping[str, Any], model_path: Path) -> Path:
     model = Path(model_path).resolve()
     if not model.is_file():
@@ -203,8 +222,10 @@ def publish_micro_wake_word(*, trained_dir: Path, safe_word: str, phrase: str, m
     bundle = _base_bundle(load_bundle(trained_dir, safe_word), safe_word, phrase)
     bundle["micro_wake_word"] = section
     verifier = bundle.get("wake_verifier")
-    if isinstance(verifier, Mapping) and verifier.get("detector_sha256") != section["model_sha256"]:
-        bundle.pop("wake_verifier")
+    if isinstance(verifier, Mapping):
+        previous_profile = read_json(Path(trained_dir) / f"{safe_word}.verifier.json")
+        if not verifier_matches_detector(previous_profile, section):
+            bundle.pop("wake_verifier")
     path = _atomic_write(bundle_path(trained_dir, safe_word), bundle)
     prune_unreferenced_companion_artifacts(trained_dir, safe_word, bundle)
     return path
@@ -238,7 +259,7 @@ def publish_wake_verifier(*, trained_dir: Path, safe_word: str, model_path: Path
 
     acoustic_hash = profile.get("acoustic_sha256")
     if (not isinstance(detector, Mapping) or not detector.get("model_sha256")
-            or profile.get("detector_sha256") != detector.get("model_sha256")
+            or not verifier_matches_detector(profile, detector)
             or normalize_phrase(profile.get("wake_word")) != normalize_phrase(bundle.get("wake_word"))
             or profile.get("type") != "phone_path_verifier" or profile.get("version") != 1
             or profile.get("recommended_mode") not in {"enforce", "observe"}

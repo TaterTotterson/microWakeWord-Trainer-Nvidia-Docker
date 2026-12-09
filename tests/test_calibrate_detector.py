@@ -31,7 +31,7 @@ def candidate(cutoff, window, recall, false_accepts_per_hour):
 
 class CalibrationSelectionTests(unittest.TestCase):
     def test_defaults_are_conservative(self):
-        self.assertEqual(calibrate_detector.DEFAULT_WINDOW_SIZES, [5, 6, 7])
+        self.assertEqual(calibrate_detector.DEFAULT_WINDOW_SIZES, [3, 4, 5, 6, 7])
         self.assertEqual(calibrate_detector.DEFAULT_CUTOFF_MIN, 0.90)
         self.assertEqual(calibrate_detector.DEFAULT_RECALL_MARGIN, 0.005)
 
@@ -80,6 +80,25 @@ class CalibrationSelectionTests(unittest.TestCase):
 
         self.assertEqual(best["false_accepts_per_hour"], 0.6)
         self.assertEqual(selected_limit, 0.75)
+
+    def test_matches_the_best_available_quality_tier(self):
+        high_recall = candidate(0.93, 5, 0.969, 1.45)
+        good = candidate(0.98, 5, 0.957, 0.52)
+        excellent = candidate(0.99, 5, 0.952, 0.20)
+        near_silent = candidate(1.0, 5, 0.02, 0.0)
+        best, _ = calibrate_detector._select_best_candidate(
+            [high_recall, good, near_silent], target_faph=0.25
+        )
+        self.assertEqual(best, good)
+        best, _ = calibrate_detector._select_best_candidate(
+            [high_recall, good, excellent, near_silent], target_faph=0.25
+        )
+        self.assertEqual(best, excellent)
+        best, _ = calibrate_detector._select_best_candidate(
+            [high_recall, good, excellent, near_silent],
+            target_faph=0.25, prefer_quality_tiers=False,
+        )
+        self.assertEqual(best, high_recall)
 
     def test_rejects_negative_recall_margin(self):
         with self.assertRaises(ValueError):

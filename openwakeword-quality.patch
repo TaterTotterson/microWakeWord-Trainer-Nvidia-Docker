@@ -1,0 +1,428 @@
+diff --git a/scripts/calibrate_model.py b/scripts/calibrate_model.py
+--- a/scripts/calibrate_model.py
++++ b/scripts/calibrate_model.py
+@@ -331,9 +331,12 @@
+     ]
+     if candidates:
+-        return candidates[0], "meets_source_aware_false_positive_and_recall_targets"
++        # Prefer an Excellent-quality point when one meets both source gates.
++        excellent = [row for row in candidates if (row.get("positive_recall") or 0.0) >= 0.95]
++        return (excellent or candidates)[0], "meets_source_aware_false_positive_and_recall_targets"
+
+     safe_candidates = [row for row in ordered if source_safe(row)]
+     if safe_candidates:
+-        return safe_candidates[0], "meets_source_aware_false_positive_target_but_recall_is_low"
++        best_recall = max(safe_candidates, key=lambda row: float(row.get("positive_recall") or 0.0))
++        return best_recall, "meets_source_aware_false_positive_target_but_recall_is_low"
+
+     fallback_rows = sorted(
+@@ -484,4 +487,29 @@
+
+
++def excellent_calibration(report: dict[str, Any]) -> bool:
++    metrics = report.get("recommended_metrics") or {}
++    return report.get("deployment_ready") is True and (metrics.get("positive_recall") or 0.0) >= 0.95
++
++
++def choose_corrective_mining_point(
++    metrics: list[dict[str, Any]], *, min_positive_recall: float
++) -> dict[str, Any]:
++    """Use a high-recall point to expose false triggers for corrective training."""
++    measured = [row for row in metrics if row.get("positive_recall") is not None]
++    if not measured:
++        return {}
++    best_recall = max(row["positive_recall"] for row in measured)
++    recall_floor = min(max(0.95, min_positive_recall), best_recall)
++    return min(
++        (row for row in measured if row["positive_recall"] >= recall_floor),
++        key=lambda row: (
++            row["generated_false_positive_clips"],
++            -row["positive_recall"],
++            row["patience"],
++            row["threshold"],
++        ),
++    )
++
++
+ def trim_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+     compact: list[dict[str, Any]] = []
+@@ -524,4 +552,9 @@
+     parser.add_argument("--max-patience", type=int, default=5)
+     parser.add_argument("--sample-partition", type=int, default=0)
++    parser.add_argument(
++        "--mine-corrective-negatives",
++        action="store_true",
++        help="Find false triggers in generated clips outside the deployment evaluation set.",
++    )
+     parser.add_argument("--min-threshold", type=float, default=0.50)
+     parser.add_argument("--max-threshold", type=float, default=0.99)
+@@ -721,4 +754,30 @@
+     }
+
++    if args.mine_corrective_negatives:
++        mining_point = choose_corrective_mining_point(
++            metrics, min_positive_recall=args.min_positive_recall
++        )
++        mining_paths = []
++        if mining_point and not excellent_calibration(calibration):
++            _, generated_pool = collect_wav_groups(
++                args.negative_dir, priority_paths=args.priority_negative_dir,
++                limit=0, seed=args.seed,
++            )
++            evaluation_paths = set(generated_negative_wavs)
++            mining_wavs = deterministic_sample(
++                [path for path in generated_pool if path not in evaluation_paths],
++                max(0, args.negative_limit),
++            )
++            if mining_wavs:
++                mining_paths = misclassified_paths(
++                    score_wavs(model, mining_wavs, "corrective mining"),
++                    mining_point["threshold"], mining_point["patience"],
++                    expected_positive=False,
++                )
++        calibration["corrective_mining"] = {
++            "operating_point": mining_point,
++            "triggered_negative_paths": mining_paths,
++        }
++
+     if args.output:
+         Path(args.output).expanduser().resolve().write_text(json.dumps(calibration, indent=2), encoding="utf-8")
+diff --git a/scripts/train_openwakeword.py b/scripts/train_openwakeword.py
+--- a/scripts/train_openwakeword.py
++++ b/scripts/train_openwakeword.py
+@@ -19,4 +19,6 @@
+
+ import yaml
++
++from calibrate_model import excellent_calibration
+
+ ROOT_DIR = Path(__file__).resolve().parents[1]
+@@ -519,6 +521,8 @@
+ ) -> list[str]:
+     """Accumulate hard negatives across retries while preserving stable order."""
++    mining = calibration.get("corrective_mining")
+     current_paths = list(
+-        (calibration.get("misclassified") or {}).get("triggered_negative_paths") or []
++        (mining if mining is not None else calibration.get("misclassified") or {})
++        .get("triggered_negative_paths") or []
+     )
+     merged: list[str] = []
+@@ -741,6 +745,4 @@
+     model_name: str,
+     metadata_path: Path,
+-    *,
+-    sample_partition: int = 0,
+ ) -> dict[str, Any] | None:
+     clip_root = Path(args.output_root).resolve() / model_name / model_name
+@@ -775,6 +777,4 @@
+         "--max-patience",
+         str(args.calibration_max_patience),
+-        "--sample-partition",
+-        str(max(0, sample_partition)),
+         "--positive-limit",
+         str(args.calibration_positive_limit),
+@@ -790,4 +790,6 @@
+         str(args.calibration_max_generated_false_positive_rate),
+     ]
++    if args.calibration_retries > 0:
++        cmd.append("--mine-corrective-negatives")
+     for directory in positive_dirs:
+         if directory.exists():
+@@ -816,4 +818,24 @@
+
+
++def calibration_rank(report: dict[str, Any] | None) -> tuple:
++    if not report or not (metrics := report.get("recommended_metrics")):
++        return (-1,)
++    gate = report.get("gate_policy") or {}
++    rate = float(metrics.get("generated_false_positive_rate") or 0.0)
++    return (
++        int(bool(report.get("deployment_ready"))),
++        -int(metrics.get("real_device_false_positive_clips") or 0),
++        -max(0.0, rate - float(gate.get("max_generated_false_positive_rate", 0.01))),
++        float(metrics.get("positive_recall") or 0.0),
++        -rate,
++    )
++
++
++def preserve_attempt(model: Path, destination: Path) -> None:
++    destination.mkdir(parents=True, exist_ok=True)
++    for artifact in training_export_paths(model):
++        artifact.replace(destination / artifact.name)
++
++
+ def build_corrective_retry(
+     args: argparse.Namespace,
+@@ -825,4 +847,5 @@
+     previous_triggered_paths: list[str] | None = None,
+     retry_number: int = 1,
++    gentle: bool = False,
+ ) -> dict[str, Any] | None:
+     paths = merge_corrective_negative_paths(
+@@ -857,36 +880,43 @@
+
+     retry["feature_data_files"]["quality_retry_negative"] = str(feature_path)
+-    retry["batch_n_per_class"]["quality_retry_negative"] = min(
+-        max(
+-            1,
+-            int(
+-                round(
+-                    args.corrective_negative_batch
+-                    * (
+-                        1.0
+-                        + max(0, retry_number - 1)
+-                        * max(0.0, args.corrective_batch_multiplier - 1.0)
++    if gentle:
++        # Keep broad and adversarial weights stable and add a small batch of
++        # mined negatives alongside the full existing genuine-wake batch.
++        positive_batch = retry["batch_n_per_class"]["positive"]
++        negative_batch = min(args.corrective_negative_batch, max(1, positive_batch // 4))
++        retry["batch_n_per_class"]["quality_retry_negative"] = min(samples, negative_batch)
++    else:
++        retry["batch_n_per_class"]["quality_retry_negative"] = min(
++            max(
++                1,
++                int(
++                    round(
++                        args.corrective_negative_batch
++                        * (
++                            1.0
++                            + max(0, retry_number - 1)
++                            * max(0.0, args.corrective_batch_multiplier - 1.0)
++                        )
+                     )
++                ),
++            ),
++            samples,
++        )
++        batch_multiplier = 1.0 + max(1, retry_number) * max(
++            0.0, args.corrective_batch_multiplier - 1.0
++        )
++        for key in ("adversarial_negative", "custom_negative"):
++            if key in retry["batch_n_per_class"]:
++                retry["batch_n_per_class"][key] = max(
++                    1,
++                    int(round(retry["batch_n_per_class"][key] * batch_multiplier)),
+                 )
+-            ),
+-        ),
+-        samples,
+-    )
+-    batch_multiplier = 1.0 + max(1, retry_number) * max(
+-        0.0, args.corrective_batch_multiplier - 1.0
+-    )
+-    for key in ("adversarial_negative", "custom_negative"):
+-        if key in retry["batch_n_per_class"]:
+-            retry["batch_n_per_class"][key] = max(
+-                1,
+-                int(round(retry["batch_n_per_class"][key] * batch_multiplier)),
+-            )
+-    weight_multiplier = 1.0 + max(1, retry_number) * max(
+-        0.0, args.corrective_weight_multiplier - 1.0
+-    )
+-    retry["max_negative_weight"] = max(
+-        3000,
+-        int(round(float(retry.get("max_negative_weight") or 1500) * weight_multiplier)),
+-    )
++        weight_multiplier = 1.0 + max(1, retry_number) * max(
++            0.0, args.corrective_weight_multiplier - 1.0
++        )
++        retry["max_negative_weight"] = max(
++            3000,
++            int(round(float(retry.get("max_negative_weight") or 1500) * weight_multiplier)),
++        )
+     retry["quality_retry"] = {
+         "triggered_negative_paths": [str(path) for path in staged],
+@@ -894,6 +924,105 @@
+         "source_sample_partition": int(calibration.get("sample_partition") or 0),
+         "retry_number": max(1, retry_number),
++        "policy": "gentle" if gentle else "strengthened",
+     }
+     return retry
++
++
++def calibrate_and_select_model(
++    args: argparse.Namespace,
++    config: dict[str, Any],
++    env: dict[str, str],
++    train_py: Path,
++    expected_onnx: Path,
++    metadata: dict[str, Any],
++) -> None:
++    output_dir = expected_onnx.parent
++    model_name = expected_onnx.stem
++    clip_root = output_dir / model_name
++    calibration_path = clip_root / f"{model_name}.calibration.json"
++    attempt_run = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
++    history_dir = clip_root / "quality_attempts" / attempt_run
++    history_dir.mkdir(parents=True, exist_ok=True)
++    attempt_metadata = history_dir / f"{model_name}.calibration-work.json"
++    attempt_metadata.unlink(missing_ok=True)
++    calibration = None
++    if not args.skip_calibration:
++        calibration = run_calibration(args, expected_onnx, model_name, attempt_metadata)
++
++    best_calibration = calibration
++    best_attempt = 0
++    best_config = None
++    retries_used = 0
++    cumulative_triggered_paths: list[str] = []
++    while (
++        calibration is not None
++        and not excellent_calibration(calibration)
++        and retries_used < max(0, args.calibration_retries)
++    ):
++        retry_config = build_corrective_retry(
++            args,
++            config,
++            output_dir,
++            model_name,
++            calibration,
++            previous_triggered_paths=cumulative_triggered_paths,
++            retry_number=retries_used + 1,
++            gentle=retries_used == 0 or best_attempt != retries_used,
++        )
++        if retry_config is None:
++            log("No eligible generated false triggers were available for a quality retry")
++            break
++
++        previous_attempt_dir = history_dir / f"attempt-{retries_used}"
++        preserve_attempt(expected_onnx, previous_attempt_dir)
++        retries_used += 1
++        shutil.copy2(calibration_path, history_dir / f"{model_name}.calibration.attempt-{retries_used}.json")
++        cumulative_triggered_paths = retry_config["quality_retry"]["source_triggered_negative_paths"]
++        retry_path = output_dir / f"{model_name}.quality-retry-{retries_used}.yaml"
++        retry_path.write_text(yaml.safe_dump(retry_config, sort_keys=False), encoding="utf-8")
++        log(
++            f"Calibration retry {retries_used}/{args.calibration_retries} "
++            f"({retry_config['quality_retry']['policy']}): "
++            f"negative weight={retry_config['max_negative_weight']}, "
++            f"batches={retry_config['batch_n_per_class']}"
++        )
++        try:
++            run_training_with_cpu_fallback(
++                [sys.executable, str(train_py), "--training_config", str(retry_path), "--train_model"],
++                env=env,
++                expected_onnx=expected_onnx,
++            )
++        except (SystemExit, subprocess.CalledProcessError) as error:
++            for artifact in training_export_paths(expected_onnx):
++                artifact.unlink()
++            for artifact in previous_attempt_dir.iterdir():
++                if artifact.suffix in {".onnx", ".data"}:
++                    shutil.copy2(artifact, output_dir / artifact.name)
++            if isinstance(error, SystemExit) and isinstance(error.code, int) and (error.code < 0 or error.code >= 128):
++                raise
++            log(f"WARNING: openWakeWord corrective training failed ({error}); keeping the best completed attempt")
++            calibration = None
++            retries_used -= 1
++            break
++
++        calibration = run_calibration(args, expected_onnx, model_name, attempt_metadata)
++        if calibration_rank(calibration) > calibration_rank(best_calibration):
++            best_calibration = calibration
++            best_attempt = retries_used
++            best_config = retry_config
++
++    if best_attempt != retries_used:
++        preserve_attempt(expected_onnx, history_dir / f"attempt-{retries_used}")
++        for artifact in (history_dir / f"attempt-{best_attempt}").iterdir():
++            if artifact.suffix in {".onnx", ".data"}:
++                shutil.copy2(artifact, output_dir / artifact.name)
++    metadata["quality_retries_used"] = retries_used
++    metadata["selected_quality_attempt"] = best_attempt
++    if best_config is not None:
++        metadata["retry_config"] = best_config
++    if best_calibration is not None:
++        metadata["calibration"] = best_calibration
++        calibration_path.write_text(json.dumps(best_calibration, indent=2) + "\n", encoding="utf-8")
++        log(f"Selected openWakeWord quality attempt {best_attempt} (0 is the initial model)")
+
+
+@@ -1205,85 +1334,7 @@
+         raise SystemExit(f"openWakeWord did not produce {expected_onnx}")
+
++    calibrate_and_select_model(args, config, env, train_py, expected_onnx, metadata)
+     export_dir = Path(args.export_dir).resolve()
+     onnx_path = sync_artifacts(output_dir, export_dir, model_name, metadata)
+-    calibration: dict[str, Any] | None = None
+-    if onnx_path and not args.skip_calibration:
+-        calibration = run_calibration(
+-            args,
+-            onnx_path,
+-            model_name,
+-            export_dir / f"{model_name}.json",
+-            sample_partition=0,
+-        )
+-
+-    retries_used = 0
+-    cumulative_triggered_paths: list[str] = []
+-    while (
+-        onnx_path
+-        and calibration is not None
+-        and not bool(calibration.get("deployment_ready"))
+-        and retries_used < max(0, args.calibration_retries)
+-    ):
+-        retry_config = build_corrective_retry(
+-            args,
+-            config,
+-            output_dir,
+-            model_name,
+-            calibration,
+-            previous_triggered_paths=cumulative_triggered_paths,
+-            retry_number=retries_used + 1,
+-        )
+-        if retry_config is None:
+-            log("Calibration failed, but no eligible generated false triggers were available for retry")
+-            break
+-
+-        retries_used += 1
+-        cumulative_triggered_paths = list(
+-            (retry_config.get("quality_retry") or {}).get(
+-                "source_triggered_negative_paths"
+-            )
+-            or []
+-        )
+-        history_dir = clip_root / "quality_attempts"
+-        history_dir.mkdir(parents=True, exist_ok=True)
+-        source_model = output_dir / f"{model_name}.onnx"
+-        shutil.move(
+-            str(source_model),
+-            str(history_dir / f"{model_name}.attempt-{retries_used}.onnx"),
+-        )
+-        calibration_path = clip_root / f"{model_name}.calibration.json"
+-        if calibration_path.exists():
+-            shutil.copy2(
+-                calibration_path,
+-                history_dir / f"{model_name}.calibration.attempt-{retries_used}.json",
+-            )
+-
+-        retry_path = output_dir / f"{model_name}.quality-retry-{retries_used}.yaml"
+-        retry_path.write_text(yaml.safe_dump(retry_config, sort_keys=False), encoding="utf-8")
+-        log(
+-            f"Calibration retry {retries_used}/{args.calibration_retries}: "
+-            f"negative weight={retry_config['max_negative_weight']}, "
+-            f"hard-negative batches={retry_config['batch_n_per_class']}"
+-        )
+-        run_training_with_cpu_fallback(
+-            [sys.executable, str(train_py), "--training_config", str(retry_path), "--train_model"],
+-            env=env,
+-            expected_onnx=source_model,
+-        )
+-        if not source_model.exists():
+-            raise SystemExit("openWakeWord corrective retry did not produce an ONNX model")
+-
+-        metadata["quality_retries_used"] = retries_used
+-        metadata["retry_config"] = retry_config
+-        onnx_path = sync_artifacts(output_dir, export_dir, model_name, metadata)
+-        calibration = run_calibration(
+-            args,
+-            onnx_path,
+-            model_name,
+-            export_dir / f"{model_name}.json",
+-            sample_partition=retries_used,
+-        )
+-
+-    metadata["quality_retries_used"] = retries_used
+     if args.train_verifier and onnx_path:
+         train_verifier(args, onnx_path, model_name)

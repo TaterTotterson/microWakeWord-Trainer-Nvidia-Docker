@@ -23,6 +23,7 @@ from train_room_verifier import (
     calibration_point, decoder_options, ensure_room_piper_model, false_rejection_cutoff, fit,
     hard_room_rival_mask, hard_room_wake_weights, make_room, quality, room_piper_model, room_recall_cutoff, room_track,
     matched_room_differences, profile_selection_rank, refit_selection_rooms, reserve_refit_rooms,
+    detector_and_verifier_room_quality, shared_room_quality, shared_room_rank,
     select_refit, select_rivals, sound_alike_groups, sound_alike_quality, sources,
     training_speech, verified_negatives,
 )
@@ -30,6 +31,38 @@ from wake_bundle import load_bundle, publish_micro_wake_word, publish_wake_verif
 
 
 class RoomVerifierTrainingTests(unittest.TestCase):
+    def test_candidates_compete_on_the_same_rooms_and_must_keep_genuine_wakes(self):
+        labels = [True] * 30 + [False] * 30
+        score_rows = [[.9, .9, .1] for _ in range(30)] + [[.9, .1, .1] for _ in range(30)]
+        windows = [
+            SimpleNamespace(source=SimpleNamespace(label=label))
+            for label in labels
+        ]
+        selection = list(zip(windows, map(np.asarray, score_rows), strict=True))
+        weights = np.eye(3)
+        baseline, stronger, silent = [
+            shared_room_quality(selection, (column, 0.0, 0.5))
+            for column in weights
+        ]
+        self.assertGreater(shared_room_rank(stronger), shared_room_rank(baseline))
+        self.assertGreater(shared_room_rank(stronger), shared_room_rank(silent))
+        self.assertEqual(stronger["false_wakes_blocked"], 30)
+
+    def test_pipeline_counts_include_room_examples_that_never_triggered(self):
+        counts = {
+            "test_room_base_genuine_clips": 50,
+            "test_room_base_negative_clips": 40,
+            "test_room_extra_genuine_clips": 5,
+            "test_room_extra_negative_clips": 6,
+        }
+        events = {"genuine_wakes": 45, "genuine_wakes_kept": 43, "false_wakes": 9, "false_wakes_blocked": 7}
+        result = detector_and_verifier_room_quality(counts, events, extra_rooms=False)
+        self.assertEqual(result["genuine_clips"], 50)
+        self.assertEqual(result["negative_clips"], 40)
+        self.assertEqual(result["genuine_wakes_passed"], 43)
+        self.assertEqual(result["false_wakes_passed"], 2)
+        self.assertEqual(detector_and_verifier_room_quality(counts, events, extra_rooms=True)["negative_clips"], 46)
+
     def test_anchoring_uses_first_full_detector_window(self):
         self.assertEqual(anchor(np.array([0.1, 0.98, 0.98, 0.99, 0.999]), 2, 0.97, 2, 2),
                          (1280, True, 0.98))

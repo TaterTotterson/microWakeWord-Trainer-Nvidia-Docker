@@ -78,6 +78,7 @@ from wake_bundle import (
     load_bundle,
     migrate_legacy_micro_manifest,
     publish_micro_wake_word,
+    prune_unreferenced_companion_artifacts,
     publish_wake_verifier,
     publish_wake_boundary,
 )
@@ -88,6 +89,7 @@ from training_progress import iter_progress_lines, parse_progress_line
 from voice_mix import normalize_child_voice_mix
 from wake_word_library import active_word, activate_word, delete_word, list_words, record_run, word_history
 from wake_word_versions import (
+    install_bundle_artifacts,
     CurrentVersionError,
     artifact_path as version_artifact_path,
     delete_version,
@@ -894,101 +896,118 @@ def _route_legacy_captured_audio() -> int:
     return moved
 
 
-def _sync_trained_wake_word_artifacts() -> None:
-    """Mirror generated output artifacts into /data/trained_wake_words for live wake-word links."""
+def _sync_trained_wake_word_artifacts(*, completed_metadata: Path | None = None) -> None:
+    """Publish matched detector metadata and companions from a single output."""
     with DATA_MANAGEMENT_LOCK:
+        if completed_metadata is None and _publication_in_progress():
+            return
         TRAINED_WAKE_WORDS_DIR.mkdir(parents=True, exist_ok=True)
-        candidate_jsons: list[Path] = []
-
         output_dir = DATA_DIR / "output"
-        if output_dir.exists():
-            candidate_jsons.extend(output_dir.rglob("*.json"))
+        if completed_metadata is not None:
+            candidate_jsons = [completed_metadata]
+        else:
+            candidate_jsons = [*output_dir.rglob("*.json"), *ROOT_DIR.glob("*.json")]
 
-        # One-time migration for older root-level outputs.
-        candidate_jsons.extend(ROOT_DIR.glob("*.json"))
-
+        newest = {}
         for json_path in sorted(candidate_jsons):
-            if TRAINED_WAKE_WORDS_DIR in json_path.parents:
+            if TRAINED_WAKE_WORDS_DIR in json_path.parents or json_path.name.endswith(".bak.json"):
                 continue
             try:
                 meta = json.loads(json_path.read_text(encoding="utf-8"))
-            except Exception:
+                if not isinstance(meta, dict):
+                    continue
+                filename = Path(str(meta.get("model") or json_path.with_suffix(".tflite").name)).name
+                tflite_path = json_path.with_name(filename)
+                if not tflite_path.is_file():
+                    tflite_path = json_path.with_suffix(".tflite")
+                if (not tflite_path.is_file() or tflite_path.suffix != ".tflite"
+                        or tflite_path.name.endswith((".boundary.tflite", ".oww.tflite", ".bak.tflite"))):
+                    continue
+                priority = (tflite_path.stat().st_mtime_ns, json_path.stat().st_mtime_ns)
+            except (OSError, ValueError):
                 continue
-            if not isinstance(meta, dict):
-                continue
+            safe_word = json_path.stem
+            if safe_word not in newest or priority > newest[safe_word][0]:
+                newest[safe_word] = (priority, json_path, meta, tflite_path)
 
-            model_name = str(meta.get("model") or json_path.with_suffix(".tflite").name).strip()
-            tflite_path = (json_path.parent / Path(model_name).name).resolve()
-            if not tflite_path.exists():
-                fallback = json_path.with_suffix(".tflite")
-                if fallback.exists():
-                    tflite_path = fallback.resolve()
-                else:
+        if completed_metadata is not None and not newest:
+            raise RuntimeError("Training finished without a matching detector and metadata file")
+        for safe_word, (priority, json_path, meta, tflite_path) in newest.items():
+            manifest = TRAINED_WAKE_WORDS_DIR / f"{safe_word}{OWW_BUNDLE_SUFFIX}"
+            current = load_bundle(TRAINED_WAKE_WORDS_DIR, safe_word)
+            live_model = TRAINED_WAKE_WORDS_DIR / tflite_path.name
+            if completed_metadata is None and current.get("micro_wake_word"):
+                if published_run_id(DATA_DIR, TRAINED_WAKE_WORDS_DIR, safe_word):
+                    continue
+                if live_model.is_file() and live_model.stat().st_mtime_ns > priority[0]:
+                    continue
+                if (live_model.is_file() and manifest.stat().st_mtime_ns >= priority[1]
+                        and _detector_and_profile_already_published(current, live_model, tflite_path)):
                     continue
 
-            model_destination = TRAINED_WAKE_WORDS_DIR / tflite_path.name
-            if not model_destination.exists() or tflite_path.stat().st_mtime > model_destination.stat().st_mtime:
-                shutil.copy2(tflite_path, model_destination)
-            safe_word = json_path.stem
-            canonical_path = TRAINED_WAKE_WORDS_DIR / f"{safe_word}{OWW_BUNDLE_SUFFIX}"
-            if (
-                not canonical_path.exists()
-                or json_path.stat().st_mtime > canonical_path.stat().st_mtime
-                or model_destination.stat().st_mtime > canonical_path.stat().st_mtime
-            ):
+            with tempfile.TemporaryDirectory(prefix=".microwakeword-", dir=TRAINED_WAKE_WORDS_DIR) as directory:
+                staging = Path(directory)
+                if manifest.is_file():
+                    shutil.copy2(manifest, staging / manifest.name)
+                stage_model = staging / tflite_path.name
+                shutil.copy2(tflite_path, stage_model)
+                phrase = str(meta.get("wake_word") or safe_word.replace("_", " "))
                 publish_micro_wake_word(
-                    trained_dir=TRAINED_WAKE_WORDS_DIR,
-                    safe_word=safe_word,
-                    phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
-                    metadata=meta,
-                    model_path=model_destination,
+                    trained_dir=staging, safe_word=safe_word, phrase=phrase,
+                    metadata=meta, model_path=stage_model,
                 )
-            verifier_source = tflite_path.with_name(f"{safe_word}.verifier.json")
-            if verifier_source.is_file():
-                bundle = load_bundle(TRAINED_WAKE_WORDS_DIR, safe_word)
-                verifier = bundle.get("wake_verifier", {})
-                detector = bundle.get("micro_wake_word", {})
-                verifier_destination = TRAINED_WAKE_WORDS_DIR / verifier_source.name
-                if (not verifier_destination.is_file() or not verifier
-                        or verifier_source.stat().st_mtime_ns > verifier_destination.stat().st_mtime_ns):
+                verifier_source = tflite_path.with_name(f"{safe_word}.verifier.json")
+                if verifier_source.is_file():
                     try:
-                        profile = json.loads(verifier_source.read_text(encoding="utf-8"))
-                        if profile.get("detector_sha256") == detector.get("model_sha256"):
-                            publish_wake_verifier(
-                                trained_dir=TRAINED_WAKE_WORDS_DIR, safe_word=safe_word,
-                                model_path=verifier_source,
-                            )
-                    except (ValueError, OSError, AttributeError):
-                        pass
-            boundary_source = tflite_path.with_name(f"{safe_word}.boundary.tflite")
-            if boundary_source.is_file():
-                boundary_meta = meta.get("tater_wake_boundary")
-                if not isinstance(boundary_meta, dict):
-                    boundary_meta = {}
-                boundary_destination = TRAINED_WAKE_WORDS_DIR / boundary_source.name
-                if (
-                    not boundary_destination.exists()
-                    or boundary_source.stat().st_mtime > boundary_destination.stat().st_mtime
-                ):
-                    shutil.copy2(boundary_source, boundary_destination)
-                publish_wake_boundary(
-                    trained_dir=TRAINED_WAKE_WORDS_DIR,
-                    safe_word=safe_word,
-                    phrase=str(meta.get("wake_word") or safe_word.replace("_", " ")),
-                    model_path=boundary_destination,
-                    metadata={
-                        "threshold": float(boundary_meta.get("threshold", 0.80)),
-                        "tensor_arena_size": 64 * 1024,
-                        "training_strategy": "endpoint_hard_negative_v1",
-                        "quality_summary": boundary_meta.get("quality_summary", {}),
-                    },
-                )
+                        publish_wake_verifier(
+                            trained_dir=staging, safe_word=safe_word, model_path=verifier_source,
+                        )
+                    except ValueError as error:
+                        _append_train_log(f"⚠️ Skipping mismatched wake verifier for {safe_word}: {error}")
+                boundary_source = tflite_path.with_name(f"{safe_word}.boundary.tflite")
+                if boundary_source.is_file():
+                    stage_boundary = staging / boundary_source.name
+                    shutil.copy2(boundary_source, stage_boundary)
+                    boundary_meta = meta.get("tater_wake_boundary")
+                    if not isinstance(boundary_meta, dict):
+                        boundary_meta = {}
+                    publish_wake_boundary(
+                        trained_dir=staging, safe_word=safe_word, phrase=phrase,
+                        model_path=stage_boundary,
+                        metadata={
+                            "threshold": float(boundary_meta.get("threshold", 0.80)),
+                            "tensor_arena_size": 64 * 1024,
+                            "training_strategy": "endpoint_hard_negative_v1",
+                            "quality_summary": boundary_meta.get("quality_summary", {}),
+                        },
+                    )
+                install_bundle_artifacts(TRAINED_WAKE_WORDS_DIR, {p.name: p for p in staging.iterdir()})
+                prune_unreferenced_companion_artifacts(TRAINED_WAKE_WORDS_DIR, safe_word, load_bundle(staging, safe_word))
 
             if json_path.parent == ROOT_DIR:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError):
                     json_path.unlink()
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(OSError):
                     tflite_path.unlink()
+
+
+def _detector_and_profile_already_published(bundle: dict, live_model: Path, source_model: Path) -> bool:
+    detector = bundle["micro_wake_word"]
+    digest = detector.get("model_sha256")
+    if not digest or hashlib.sha256(live_model.read_bytes()).hexdigest() != digest:
+        return False
+    if hashlib.sha256(source_model.read_bytes()).hexdigest() != digest:
+        return False
+    for section, suffix in (("wake_verifier", ".verifier.json"), ("wake_boundary", ".boundary.tflite")):
+        source = source_model.with_name(f"{source_model.stem}{suffix}")
+        if source.is_file():
+            published = bundle.get(section) or {}
+            live = live_model.with_name(source.name)
+            if not live.is_file() or hashlib.sha256(live.read_bytes()).hexdigest() != published.get("model_sha256"):
+                return False
+            if source.stat().st_mtime_ns > live.stat().st_mtime_ns:
+                return False
+    return True
 
 
 def _metadata_float(value: Any) -> float | None:
@@ -3669,14 +3688,17 @@ def _compute_new_lines(prev_tail: List[str], new_tail: List[str]) -> List[str]:
     return new_tail
 
 
-def _find_latest_output_pair(output_dir: Path) -> Tuple[Optional[Path], Optional[Path]]:
+def _find_latest_output_pair(
+    output_dir: Path, *, safe_word: str, started_ns: int,
+) -> Tuple[Optional[Path], Optional[Path]]:
     if not output_dir.exists():
         return (None, None)
 
     tflites = sorted(
         (model for model in output_dir.rglob("*.tflite")
-         if not model.name.endswith((".boundary.tflite", ".oww.tflite", ".bak.tflite"))),
-        key=lambda p: p.stat().st_mtime_ns, reverse=True,
+         if not model.name.endswith((".boundary.tflite", ".oww.tflite", ".bak.tflite"))
+         and model.stat().st_mtime_ns >= started_ns),
+        key=lambda p: (p.stem == safe_word, p.stat().st_mtime_ns), reverse=True,
     )
     if not tflites:
         return (None, None)
@@ -3700,13 +3722,11 @@ def _deep_replace_strings(obj: Any, old: str, new: str) -> Any:
     return obj
 
 
-def _normalize_output_artifacts(safe_word: str, log_path: Path) -> None:
+def _normalize_output_artifacts(safe_word: str, log_path: Path, *, started_ns: int) -> None:
     output_root = DATA_DIR / "output"
-    tfl, js = _find_latest_output_pair(output_root)
-
-    if not tfl:
-        _append_train_log(f"⚠️ No .tflite found in {output_root}")
-        return
+    tfl, js = _find_latest_output_pair(output_root, safe_word=safe_word, started_ns=started_ns)
+    if not tfl or not js:
+        raise RuntimeError(f"Training produced no new detector and metadata pair in {output_root}")
 
     new_tfl = tfl.parent / f"{safe_word}.tflite"
     new_js = tfl.parent / f"{safe_word}.json"
@@ -3749,7 +3769,7 @@ def _normalize_output_artifacts(safe_word: str, log_path: Path) -> None:
     else:
         _append_train_log("⚠️ No .json found to patch (model renamed only)")
 
-    _sync_trained_wake_word_artifacts()
+    _sync_trained_wake_word_artifacts(completed_metadata=new_js)
     _append_train_log(f"✅ Trained wake words synced to {TRAINED_WAKE_WORDS_DIR}")
 
 
@@ -4231,6 +4251,7 @@ def _run_training_background(
         if needs_shared_tts:
             _append_train_log("===== Shared TTS / MicroWakeWord stage =====")
             _append_train_log(f"→ Running: {cmd_str}")
+            training_started_ns = time.time_ns()
             with open(log_path, "a", encoding="utf-8") as lf:
                 proc = subprocess.Popen(
                     ["bash", "-lc", cmd_str],
@@ -4277,8 +4298,7 @@ def _run_training_background(
             if train_boundary_only:
                 model_outcomes["boundary"] = 0
             elif train_microwakeword:
-                _normalize_output_artifacts(safe_word, log_path)
-                _sync_trained_wake_word_artifacts()
+                _normalize_output_artifacts(safe_word, log_path, started_ns=training_started_ns)
                 model_outcomes["micro"] = 0
             stage_results: list[int] = []
             if train_openwakeword:

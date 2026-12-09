@@ -44,6 +44,7 @@ COPY --chown=root:root --chmod=0755 \
     /root/mww-scripts/
 
 COPY --chown=root:root --chmod=0644 \
+    openwakeword-quality.patch \
     tts_config.py \
     tts_resume.py \
     pocket_setup.py \

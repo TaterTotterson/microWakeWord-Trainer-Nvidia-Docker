@@ -10,6 +10,7 @@ import argparse
 from difflib import SequenceMatcher
 import hashlib
 import importlib
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -76,16 +77,21 @@ def possibly_wake(transcript: str, phrase: str) -> bool:
 
 
 def inventory(directories: list[Path]) -> list[dict]:
-    rows = {}
+    sources_per_directory = []
+    seen = set()
     for directory in directories:
-        if not directory.is_dir():
-            continue
+        sources = []
         for path in directory.rglob("*.wav"):
             resolved = path.resolve()
+            if resolved in seen or not resolved.is_file():
+                continue
+            seen.add(resolved)
             stat = resolved.stat()
-            rows[str(resolved)] = {"path": str(resolved), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
-    # A stable shuffle interleaves datasets rather than scanning only one first.
-    return sorted(rows.values(), key=lambda row: hashlib.sha256(row["path"].encode()).hexdigest())
+            sources.append({"path": str(resolved), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns})
+        sources.sort(key=lambda row: hashlib.sha256(row["path"].encode()).hexdigest())
+        sources_per_directory.append(sources)
+    # Give each corpus a turn even when one contains far more clips.
+    return [row for group in zip_longest(*sources_per_directory) for row in group if row is not None]
 
 
 def cache_identity(args, sources: list[dict]) -> str:
@@ -428,7 +434,7 @@ def parser():
     result.add_argument("--qa-python", type=Path)
     result.add_argument("--download-root", type=Path)
     result.add_argument("--local-files-only", action="store_true")
-    result.add_argument("--max-hours", type=float, default=float(os.environ.get("MWW_MINING_MAX_HOURS", "2")))
+    result.add_argument("--max-hours", type=float, default=float(os.environ.get("MWW_MINING_MAX_HOURS", "6")))
     result.add_argument("--max-scan-seconds", type=float, default=float(os.environ.get("MWW_MINING_MAX_SCAN_SECONDS", "600")))
     result.add_argument("--max-clips", type=int, default=128)
     result.add_argument("--max-candidates", type=int, default=256)
