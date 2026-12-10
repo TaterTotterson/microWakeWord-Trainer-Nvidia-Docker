@@ -6,44 +6,33 @@
 <p align="center">
   <a href="https://github.com/TaterTotterson/microWakeWord-Trainer-AppleSilicon">Apple Silicon</a> · <strong>NVIDIA Docker</strong> · <a href="https://github.com/TaterTotterson/microWakeWord-Trainer-AMD-Docker">AMD Docker</a>
 </p>
-<p align="center">
-  <a href="https://taterassistant.com">taterassistant.com</a>
-</p>
-
-<p align="center">
-  <a href="https://taterwakewords.com/">
-    <img alt="Tater Wake Words: browse or request a wake word" src="https://img.shields.io/badge/Tater%20Wake%20Words-Browse%20and%20Request-F28C28?style=for-the-badge&amp;logo=googlechrome&amp;logoColor=white" />
-  </a>
-</p>
 
 # Wake Word Trainer for NVIDIA
 
 Train custom **MicroWakeWord**, **openWakeWord**, and **NanoWakeWord CNN/GRU**
-models with an NVIDIA GPU in Docker. Use the guided UI to add recordings, train,
-compare versions, and copy the JSON links for your devices.
+models on a Linux host with an NVIDIA GPU. Use the web UI to train a phrase,
+compare versions, and copy the wake bundle for your satellites.
 
-## Use your models with Tater or Home Assistant
+## Wake boundary and on-device verification
 
-Choose the satellite firmware for your hardware, then manage its wake words in
-[Tater](https://github.com/TaterTotterson/Tater) or the
-[Home Assistant Satellites bridge](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites).
-The bridge connects compatible satellites directly to Home Assistant Assist;
-the Tater app is optional for that setup.
+A full **MicroWakeWord (MWW)** training run also trains the **wake boundary**
+model. For English phrases, it also fits an **on-device wake verifier**.
+The Tater wake bundle includes these models when available.
 
-| Satellite repo | Hardware | Wake detectors |
-| --- | --- | --- |
-| [Tater Native Firmware](https://github.com/TaterTotterson/Tater-Native-Firmware) | ESP32-S3: Voice PE, Satellite1, ReSpeaker XVF3800, S3 Box | MicroWakeWord |
-| [Tater SAT1 RPi](https://github.com/TaterTotterson/Tater-SAT1-RPi) | Satellite1 HAT + Raspberry Pi | MWW, OWW, NWW CNN/GRU, and dual modes |
-| [Tater Echo Firmware](https://github.com/TaterTotterson/Tater-Echo-Firmware) | Supported, unlocked Echo, Dot, Show, and Spot devices | MWW, OWW, NWW CNN/GRU, and dual modes |
-| [Tater ThirdReality Voice Firmware](https://github.com/TaterTotterson/Tater-ThirdReality-Voice-Firmware) | ThirdReality Voice & Music Assistant (S420) | MWW, OWW, NWW CNN/GRU, and dual modes |
+- **Wake boundary** finds the end of the wake phrase. In “Hey Tater, turn on
+  the lights,” it helps preserve “turn on the lights” for speech recognition.
+- **On-device wake verifier** checks a detected wake before a compatible
+  satellite opens a voice session. It helps reject sound-alikes and background
+  audio that trigger the wake detector.
 
-Check the firmware repo for supported hardware and installation instructions.
-Browse ready-made models or request a word in
-[Tater Wake Words](https://github.com/TaterTotterson/Tater-Wake-Words).
+**False-wake recordings can improve both MWW and its verifier.** Mark a
+confirmed false wake as negative and train a new version. The Trainer uses
+those clips to help both models reject similar sounds. You can also train
+a new phrase entirely from generated speech. Personal recordings are optional.
 
-## Get started with NVIDIA Docker
+## Get started
 
-Use a Linux host with Docker GPU access configured. Start the standard image:
+Use a Linux host with Docker and NVIDIA GPU access configured.
 
 ```bash
 mkdir -p trainer-data
@@ -57,166 +46,114 @@ docker run -d --name wakeword-trainer \
   ghcr.io/tatertotterson/microwakeword:latest
 ```
 
-Pocket voice cloning requires a Hugging Face token with access to
-[kyutai/pocket-tts](https://huggingface.co/kyutai/pocket-tts). Accept the model
-conditions, then export `HF_TOKEN` on the host before starting the container.
-The `-e HF_TOKEN` option above passes it through without putting its value in the command.
+Open [localhost:8789](http://localhost:8789) on the Docker host, or use its LAN
+address and port `8789` from another device. For Pocket cloning, accept the
+[Pocket model terms](https://huggingface.co/kyutai/pocket-tts) and export
+`HF_TOKEN` in your shell. The command passes that variable to Docker.
 
-Open **http://localhost:8789**, then choose **Create a wake word**.
-From another device, use the trainer host's LAN address and the same port.
-`--shm-size=8g` provides shared memory for training workers; `/data` keeps your
-recordings, models, versions, settings, and caches across container replacements.
+**RTX 50-series (Blackwell)** users can use the `:blackwell` image tag. That
+image uses the unofficial [Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313)
+under CC BY-NC 4.0.
 
-**RTX 50-series / Blackwell:** use
-`ghcr.io/tatertotterson/microwakeword:blackwell` in the command above.
-That image uses the unofficial
-[Blackwell TensorFlow wheel](https://github.com/chivitiH/tensorflow-blackwell-python313),
-licensed **CC BY-NC 4.0**.
-
-To pin a release, use `:v49.7` or `:v49.7-blackwell` instead of a rolling tag.
-To update, pull the chosen tag and recreate the container with the same data
-mount. The first training run downloads models and datasets and needs extra
-time and disk space; later runs reuse the cached files.
-
-Dataset downloads retry automatically and replace incomplete or damaged cached
-files. Completed data is kept if preparation is interrupted. If all retries
-fail, check the connection and start training again; no manual file deletion
-is needed.
+The first training run downloads models and datasets into `trainer-data`.
+Use a drive with space for those files and your saved versions. Update by
+pulling the image and recreating the container with the same data mount.
+For a fixed version, choose a tag from
+[Releases](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/releases).
 
 If you use Docker bridge networking, publish port `8789` and set
-**Trainer public URL** to the published host address. If you change `REC_PORT`,
-use that port in the browser and satellite trainer settings too.
-
-## Choose what to train
-
-Select one or more models during guided setup:
-
-| Model | Use it for |
-| --- | --- |
-| **MicroWakeWord (MWW)** | ESP32-S3 satellites, ESPHome, or a shared model for a mixed-device setup. |
-| **openWakeWord (OWW)** | An ONNX detector for compatible Echo and ThirdReality satellites. |
-| **NanoWakeWord (NWW)** | A choice of CNN, GRU, or both architectures for compatible Echo and ThirdReality satellites. |
-
-On capable satellites, **MWW + OWW** and **MWW + NWW** require both detectors
-to agree before opening a voice session. Train the matching models for the
-policy you want. Include MWW when the same bundle will serve ESP32 satellites;
-those devices use its MWW model. See the bridge's
-[wake-word guide](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#configure-wake-words)
-for model selection and fallback behavior.
-
-### Automatically trained with MWW
-
-A full **MicroWakeWord (MWW)** training run automatically trains:
-
-- **Wake-boundary model:** finds where the wake phrase ends to preserve commands
-  spoken immediately after it.
-- **On-device wake verifier (English):** checks detected wakes to help reject
-  noise and similar-sounding phrases.
-
-Both are included in **Tater bundle JSON** for compatible satellites. Once your
-satellite reports its on-device verifier is active, you can disable **offloaded
-STT wake checks** in Tater or the Home Assistant bridge.
+**Trainer public URL** to the published host address. If you change
+`REC_PORT`, use the new port in the browser and satellite settings.
 
 ## Train your first word
 
-1. On **Start**, choose **Create a wake word** and enter the phrase and language.
-2. Add personal recordings if you have them, or continue with generated speech.
-   Personal samples are optional; reviewed false wakes help reduce unwanted triggers.
-3. Choose the models to train. You can also enter similar-sounding phrases to reject.
-4. Review the setup and start training. Progress and logs update live while you browse.
-5. Open the word's **Results & JSON** page to review its quality report and copy its links.
+1. Choose **Create a wake word**, then enter the phrase and language.
+2. Select the detectors you want and add any optional recordings or
+   **Phrases to reject**. Follow **More → Pocket setup** if you want Pocket
+   voice cloning.
+3. Start training and follow its progress in the web UI.
+4. Open **Results & JSON** to review the quality report and copy your links.
 
-For an existing phrase, open the saved word and choose **Train a new version**.
-Each run keeps its own results and model files. You can compare versions, copy
-an older version's JSON links, or choose **Use v… as current** to restore it.
-To switch your satellites, apply the chosen version's JSON link in Tater or
-the Home Assistant bridge.
+Use **Train a new version** to refine a saved word. Version-specific links
+stay tied to their training run. The live links follow whichever saved
+version you make live. If you only need to update the boundary model and
+have the saved training data, choose **Retrain boundary only**.
 
-## Put the word on your satellites
+## Use your models with Tater or Home Assistant
 
-The two main links are on the word's **Results & JSON** page:
+Manage your satellites and their wake words in
+[Tater](https://github.com/TaterTotterson/Tater). The
+[Home Assistant Satellites bridge](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites)
+connects compatible satellites to Home Assistant Assist and lets you manage
+their wake words there.
 
-| Link | Where to use it |
+| Satellite firmware | Hardware | Wake detectors |
+| --- | --- | --- |
+| [Tater Native Firmware](https://github.com/TaterTotterson/Tater-Native-Firmware) | Voice PE, Satellite1, ReSpeaker XVF3800, S3-BOX-3, and original M5Stack Atom Echo (experimental) | MicroWakeWord |
+| [Tater Echo Firmware](https://github.com/TaterTotterson/Tater-Echo-Firmware) | Supported Echo, Dot, Show, and Spot devices | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+| [Tater Linux Satellite](https://github.com/TaterTotterson/Tater-Linux-Satellite) | Linux hosts | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+| [Tater SAT1 RPi](https://github.com/TaterTotterson/Tater-SAT1-RPi) | Satellite1 HAT with Raspberry Pi | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+| [Tater ThirdReality Voice Firmware](https://github.com/TaterTotterson/Tater-ThirdReality-Voice-Firmware) | ThirdReality Voice & Music Assistant (S420) | MicroWakeWord, openWakeWord, NanoWakeWord, and dual modes |
+
+Check your firmware's hardware list for boundary and verifier support. For
+dual mode, train MWW and either openWakeWord (OWW) or NanoWakeWord (NWW).
+NanoWakeWord offers CNN and GRU models. Both selected detectors must agree
+before the satellite wakes.
+
+### Which JSON link to use
+
+| Link | Where it goes |
 | --- | --- |
-| **Tater bundle JSON** (`.wake-bundle.json`) | Tater or the Home Assistant bridge. One package carries the available MWW, OWW, NWW models and wake-boundary metadata. |
-| **ESPHome JSON** (`.esphome.json`) | An ESPHome `micro_wake_word` configuration. This link is MWW-only. |
+| **Tater bundle JSON** (`.wake-bundle.json`) | Tater or the Home Assistant bridge. It contains the available detectors, boundary, and verifier for the word. |
+| **ESPHome JSON** (`.esphome.json`) | ESPHome's `micro_wake_word` configuration. Train MWW to export this link. |
 
-In Tater or the bridge, choose the wake engine or dual mode you want and use
-the custom bundle URL. Select CNN or GRU when using NanoWakeWord. Only engines
-included in the bundle and supported by the satellite can be used.
+Set **Trainer public URL** to an address your satellites can reach, such as
+`http://192.168.1.50:8789`. Keep the Trainer reachable while using its links,
+or host the JSON and its referenced model files at reachable URLs.
+See the [bridge's wake-word setup guide](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#configure-wake-words).
 
-Use the trainer's LAN address in **Trainer public URL**, for example
-`http://192.168.1.50:8789`, so satellites can download the models. Keep the
-trainer reachable, or host the JSON and all referenced model files at URLs
-your satellites can reach.
-Version-specific links stay tied to that saved run; the current publication
-follows whichever version you select as current.
+If your satellite reports an active on-device verifier and it's working well,
+you can turn off the offloaded speech-to-text (STT) wake check in Tater or
+the bridge to avoid running two checks.
 
-## What the wake-boundary model does
+## Improve a word with recordings
 
-The wake detector recognizes the phrase. The **wake-boundary model** locates
-where that phrase ends in the audio. For “hey tater turn on the lights,” it
-helps keep “turn on the lights” intact when removing “hey tater” before speech
-recognition. All Tater satellite firmware uses this model to preserve commands
-spoken immediately after the wake phrase.
+Enable wake and close-miss capture in Tater or the bridge and set **Trainer
+App URL** to the Trainer's LAN address. In **Captures**, play the clips and
+check which word they belong to.
 
-- A full **MicroWakeWord** run trains and calibrates a separate boundary model
-  for that word, with its own threshold separate from wake-detection sensitivity.
-- The `.boundary.tflite` file and its settings travel in **Tater bundle JSON**;
-  there is no separate download step for users of the bundle.
-- Compatible firmware can use the same boundary model with MWW, OWW, NWW,
-  **MWW + OWW**, or **MWW + NWW** detection.
-- To update only the boundary later, use **Additional training actions →
-  Retrain boundary only**. This requires the retained data/config from a full
-  MWW run and keeps the detector models intact.
+- **Add positive** keeps a genuine recording of the wake phrase.
+- **Mark negative** keeps a false wake caused by a different phrase or sound.
+- **Discard** removes a clip from the capture list.
 
-The separate ESPHome JSON link remains an MWW detector manifest.
+Use **Samples** to import or trim recordings. Uploading clips works without
+pairing. Pair the optional **Auto-training link** if you want new models
+published back to Tater or the bridge automatically.
+[Trainer-link guide](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#link-the-wake-word-trainer)
 
-## Improve the word with real recordings
+## Data and advanced setup
 
-In Tater or the Home Assistant bridge, enable satellite wake/close-miss audio
-capture and set **Trainer App URL** to the trainer's LAN address. Keep the
-trainer running while you collect clips. **Audio uploads do not require the
-optional auto-training link.**
+The host folder mounted at `/data` holds recordings, settings, cached
+datasets, model files, and saved versions. Back up that folder to keep
+your work. Use **Data & storage** to see disk use and clear rebuildable caches.
 
-In **Captures**, play the clips and check which word they belong to:
+Dataset setup reuses completed files after an interruption. If download
+retries run out, check the connection and start training again.
 
-- **Add positive** keeps a good example of the phrase.
-- **Mark negative** keeps a false trigger as a phrase the model should reject.
-- **Discard** removes an unwanted clip.
+- [Advanced guide](docs/advanced.md) for sample formats, Auto training,
+  model files, and development.
+- [What's New](WHATS_NEW.md) and
+  [releases](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/releases).
 
-Use **Samples** to import audio, trim clips, restore their originals, or remove
-samples. **Auto training** can transcribe captures and retrain on a schedule.
-Pair the optional **Auto-training link** only if you want new models published
-back to Tater or the bridge automatically. The bridge's
-[trainer-link guide](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#link-the-wake-word-trainer)
-explains pairing and how publishing changes the shared wake profile.
+## Community training
 
-## Your data and more help
+Browse the [Tater Wake Words catalog](https://taterwakewords.com/) or request
+a phrase in [Tater Wake Words on GitHub](https://github.com/TaterTotterson/Tater-Wake-Words).
+To contribute training time, [request collaborator access](https://github.com/TaterTotterson/Tater-Wake-Words/issues/new),
+then connect GitHub in **More → Community training**.
+[Community training guide](docs/community-training.md)
 
-Everything under `/data` lives in your mounted host folder. Keep that mount
-when updating the container, and back it up to preserve recordings and versions.
+## License and credits
 
-Use **Data & storage** to inspect disk use and remove selected caches. Saved
-versions and recordings are separate from rebuildable training data; read each
-category before deleting it.
-
-- [Advanced guide](docs/advanced.md) — sample formats, Auto Training rules, languages, model files, and development.
-- [What's New](WHATS_NEW.md) and [releases](https://github.com/TaterTotterson/microWakeWord-Trainer-Nvidia-Docker/releases).
-- [Home Assistant wake-word setup](https://github.com/TaterTotterson/Tater-Home-Assistant-Satellites/blob/main/docs/user-guide.md#configure-wake-words).
-- [Credits](docs/advanced.md#credits).
-
-## License and trademarks
-
-This project is licensed under the [GNU Affero General Public License v3.0](LICENSE).
-The Tater name and logo are governed by the [Tater Trademark Policy](TRADEMARKS.md).
-
-## Community training worker
-
-Community training requires **collaborator write access** to
-[Tater Wake Words](https://github.com/TaterTotterson/Tater-Wake-Words). To contribute
-training time, [open an issue to request access](https://github.com/TaterTotterson/Tater-Wake-Words/issues/new).
-
-Once you have access, open **More → Community training** to connect GitHub and
-help train requested wake words. See [Community training](docs/community-training.md)
-for setup and worker controls.
+[GNU Affero General Public License v3.0](LICENSE) ·
+[Tater Trademark Policy](TRADEMARKS.md) · [Credits](docs/advanced.md#credits)
