@@ -454,7 +454,7 @@ class CommunityPublicationTests(unittest.TestCase):
         for suffix in SUFFIXES[1:]:
             path = output / (word + suffix); path.write_bytes(path.name.encode())
             records[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
-        write_json(output / (word + SUFFIXES[0]), {"files": records})
+        write_json(output / (word + SUFFIXES[0]), {"schema_version": 4, "files": records})
         return output
 
     def test_full_publication_is_verified_then_recorded_and_closed(self):
@@ -493,6 +493,49 @@ class CommunityPublicationTests(unittest.TestCase):
             self.assertEqual(worker.status()["completed_words"], 1)
         train.assert_called_once()
         self.assertFalse((self.community / "pending-publications/issue-12.json").exists())
+
+    def test_publication_restores_the_missing_esphome_manifest_without_retraining(self):
+        workspace = self.community / "jobs/issue-12/data"
+        workspace.mkdir(parents=True)
+        trained = self.trained(workspace, "hey tater", "hey_tater")
+        bundle_path = trained / "hey_tater.wake-bundle.json"
+        bundle = read_json(bundle_path)
+        manifest = trained / "hey_tater.esphome.json"
+        manifest.unlink()
+        del bundle["files"][manifest.name]
+        bundle["micro_wake_word"] = {
+            "type": "micro", "wake_word": "hey tater", "model": "hey_tater.tflite",
+            "version": 2, "micro": {"probability_cutoff": 0.96},
+        }
+        write_json(bundle_path, bundle)
+        with patch.object(community_job, "train") as train, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(community_job.run(), 0)
+        train.assert_not_called()
+        committed = json.loads(self.git(self.repo, "show", f"origin/main:microWakeWordsV11/{manifest.name}"))
+        self.assertEqual(committed, bundle["micro_wake_word"])
+
+    def test_incomplete_package_does_not_dirty_the_catalog(self):
+        def incomplete(workspace, phrase, word):
+            output = self.trained(workspace, phrase, word)
+            (output / f"{word}.oww.onnx").unlink()
+            return output
+
+        with patch.object(community_job, "train", side_effect=incomplete), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "valid community package"):
+                community_job.run()
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
+    def test_model_checksum_mismatch_does_not_dirty_the_catalog(self):
+        def corrupted(workspace, phrase, word):
+            output = self.trained(workspace, phrase, word)
+            (output / f"{word}.oww.onnx").write_bytes(b"corrupted model")
+            return output
+
+        with patch.object(community_job, "train", side_effect=corrupted), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "valid community package"):
+                community_job.run()
+        self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
+
 
     def test_retries_v11_package_with_verifier_without_retraining(self):
         def trained_with_verifier(workspace, phrase, word):

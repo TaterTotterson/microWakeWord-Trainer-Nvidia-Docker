@@ -4,6 +4,9 @@
   </a>
 </div>
 <p align="center">
+  <a href="https://github.com/TaterTotterson/microWakeWord-Trainer-AppleSilicon">Apple Silicon</a> · <strong>NVIDIA Docker</strong> · <a href="https://github.com/TaterTotterson/microWakeWord-Trainer-AMD-Docker">AMD Docker</a>
+</p>
+<p align="center">
   <a href="https://taterassistant.com">taterassistant.com</a>
 </p>
 

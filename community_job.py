@@ -15,6 +15,7 @@ import sys
 
 from community_storage import (CATALOG, COMMUNITY_TTS_MODE, REPOSITORY, SUFFIXES, job_directory, now,
                                prepare_workspace, read_json, write_json)
+from wake_bundle import esphome_manifest
 
 
 def event(kind, **values):
@@ -42,6 +43,31 @@ def package_suffixes(bundle):
     if "wake_verifier" in read_json(bundle):
         return (*SUFFIXES, ".verifier.json")
     return SUFFIXES
+
+
+def prepare_publication_package(repo, trained, safe_word):
+    bundle = trained / f"{safe_word}.wake-bundle.json"
+    metadata = read_json(bundle)
+    if metadata.get("schema_version") != 4:
+        return ()
+    suffixes = package_suffixes(bundle)
+    if not all((trained / f"{safe_word}{suffix}").is_file()
+               for suffix in suffixes if suffix != ".esphome.json"):
+        return ()
+
+    # The Docker API serves this file from the bundle on demand. GitHub
+    # publication needs a physical ESPHome manifest alongside the model.
+    manifest = trained / f"{safe_word}.esphome.json"
+    if not manifest.is_file():
+        micro = metadata.get("micro_wake_word")
+        if (not isinstance(micro, dict) or micro.get("type") != "micro"
+                or micro.get("model") != f"{safe_word}.tflite"):
+            return ()
+        write_json(manifest, esphome_manifest(micro))
+
+    validator = catalog_validator(repo)
+    validator.REPO_ROOT = trained.resolve()
+    return suffixes if validator.bundle_model_fields(bundle.resolve()) else ()
 
 
 def train(workspace, phrase, safe_word):
@@ -173,14 +199,24 @@ def run():
                 command("gh", "label", "create", label, "--repo", REPOSITORY, "--color", color, check=False)
             command("gh", "issue", "edit", str(issue), "--repo", REPOSITORY,
                     "--add-label", "mww-processing", "--remove-label", "mww-failed")
-            row["status"] = "training"
+            trained = job / "data" / "trained_wake_words"
+            suffixes = prepare_publication_package(repo, trained, safe_word)
+            if not suffixes:
+                row["status"] = "training"
+                write_json(job / "job.json", row)
+                workspace = prepare_workspace(data, root, issue)
+                trained = train(workspace, phrase, safe_word)
+                suffixes = prepare_publication_package(repo, trained, safe_word)
+                if not suffixes:
+                    raise RuntimeError("Training did not produce a complete, valid community package.")
+            else:
+                print(f"Reusing the validated saved package for {safe_word}.", flush=True)
+
+            row["status"] = "publishing"
             write_json(job / "job.json", row)
-            workspace = prepare_workspace(data, root, issue)
-            trained = train(workspace, phrase, safe_word)
-            # Publish the detectors and any verifier profile in the same commit.
-            suffixes = package_suffixes(trained / bundle.name)
             bundle.parent.mkdir(parents=True, exist_ok=True)
-            for suffix in suffixes:
+            # Keep the bundle last so it never points at files that are still being copied.
+            for suffix in (*suffixes[1:], suffixes[0]):
                 shutil.copy2(trained / f"{safe_word}{suffix}", bundle.parent / f"{safe_word}{suffix}")
             if not valid():
                 raise RuntimeError("The complete community package failed validation.")
