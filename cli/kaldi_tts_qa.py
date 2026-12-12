@@ -44,9 +44,8 @@ FILLER_COST = 2
 BATCH_SIZE = 256
 ACCEPT_MARGIN = 0.20
 REPEAT_MARGIN = 0.06
+OPENING_REPEAT_MARGIN = 0.075
 FAILURE_RETRY_SECONDS = 600
-# Reduced /ɪ/ and tense /i/ can be spelled differently in short English names.
-EQUIVALENT_INNER_VOWELS = {frozenset(("i", "ɪ")), frozenset(("u", "ʊ"))}
 COST = re.compile(r"For utterance (\S+), best cost [\d.eE+-]+ \+ [\d.eE+-]+ = ([\d.eE+-]+) over (\d+) frames")
 WORD = re.compile(r"[a-z]+(?:'[a-z]+)?")
 
@@ -190,20 +189,34 @@ def _grammar(chains, fillers, *, background=False):
     return "".join(lines) + "1\n"
 
 
-def same_pronunciation(actual, expected) -> bool:
-    if actual == expected:
-        return bool(expected)
-    if len(actual) != len(expected) or len(expected) < 3:
-        return False
-    disagreements = [index for index, pair in enumerate(zip(actual, expected)) if pair[0] != pair[1]]
-    if len(disagreements) != 1:
-        return False
-    index = disagreements[0]
-    return 0 < index < len(expected) - 1 and frozenset((actual[index], expected[index])) in EQUIVALENT_INNER_VOWELS
+def opening_repeat_chains(target):
+    """Build alternatives only when repeating the first word would change the phrase."""
+    if len(target) < 2 or target[0] == target[1]:
+        return ()
+    opening = target[:1]
+    return opening, opening * 2, opening * 3, opening + target, opening * 2 + target
+
+
+def opening_repeat_verdict(target, background_cost, opening_cost, alignment):
+    if background_cost is None or opening_cost is None:
+        return None
+    words = [(word, start, end) for word, start, end in alignment if not word.startswith(("f_", "<"))]
+    opening = target[0]
+    if len(words) < 2 or words[0][0] != opening or words[1][0] != opening:
+        return None
+    _, first_start, first_end = words[0]
+    _, second_start, second_end = words[1]
+    if (first_start > 0.40 or second_start - first_start < 0.12
+            or min(first_end - first_start, second_end - second_start) < 0.06 - 1e-8):
+        return None
+    frames = max(1.0, (second_end - first_start) / FRAME_SECONDS)
+    if (background_cost - opening_cost) / frames >= OPENING_REPEAT_MARGIN:
+        return False, "repeated_opening", " ".join(word for word, _, _ in words)
+    return None
 
 
 def verdict(target, rival, costs, target_alignment, rival_alignment):
-    """Return a semantic result for clear matches/repeats; otherwise use Whisper."""
+    """Return a decision only for clear single or repeated wake phrases."""
     if len(costs) != 3 or any(cost is None for cost in costs):
         return None
     keyword, background, competitor = costs
@@ -251,8 +264,7 @@ class PhraseQA:
         )
         alternatives = [tuple(WORD.findall(phrase)) for phrase in suggest_reject_phrases(" ".join(target), "en")]
         self.chains = list(dict.fromkeys([target * 2, *alternatives]))
-        self.phonemizer = Pronunciations()
-        self.phoneme_cache = {}
+        phonemizer = Pronunciations()
         phone_lines = (self.model / "phones/nonsilence_phones.txt").read_text(encoding="utf-8").splitlines()
         self.fillers = {f"f_{line.split()[0]}": tuple(line.split()) for line in phone_lines if line.split()}
         with closing(sqlite3.connect((root / MODEL_ID / "lexicon.db").as_uri() + "?mode=ro", uri=True)) as lexicon:
@@ -260,12 +272,16 @@ class PhraseQA:
                 lexicon,
                 sorted({*target, *(word for chain in self.chains for word in chain)}),
                 {phone for line in phone_lines for phone in line.split()},
-                self.phonemizer,
+                phonemizer,
             )
         if any(word not in self.words for word in target):
             raise ValueError(f"Kaldi could not generate a pronunciation for {' '.join(target)}")
         self.chains = [chain for chain in self.chains if chain and chain != target and all(word in self.words for word in chain)]
-        fingerprint = hashlib.sha256(repr((RECIPE, target, self.words, self.chains)).encode()).hexdigest()
+        self.opening_chains = opening_repeat_chains(target)
+        recipe = (RECIPE, target, self.words, self.chains)
+        if self.opening_chains:
+            recipe += (self.opening_chains,)
+        fingerprint = hashlib.sha256(repr(recipe).encode()).hexdigest()
         self.graph = root / "graphs" / fingerprint
         self._prepare_graph()
 
@@ -278,26 +294,6 @@ class PhraseQA:
         root = (cache / RECIPE).absolute()
         _install(root, platform_key)
         return cls(root, target)
-
-    def confirms_spelling(self, transcript: str) -> bool:
-        """Only recover plausible spellings of the configured pronunciation."""
-        words = target_words(transcript, "en")
-        if len(words) != len(self.target):
-            return False
-        for actual, expected in zip(words, self.target):
-            if actual == expected:
-                continue
-            if actual not in self.phoneme_cache:
-                try:
-                    self.phoneme_cache[actual] = self.phonemizer.tokens(actual)
-                except (ValueError, RuntimeError):
-                    self.phoneme_cache[actual] = ()
-            actual_phones = self.phoneme_cache[actual]
-            expected_phones = [tuple(phone.strip("ˈˌː") for phone in option.split())
-                               for option in self.words[expected]]
-            if not any(same_pronunciation(actual_phones, expected) for expected in expected_phones):
-                return False
-        return True
 
     def _prepare_graph(self):
         self.graph.parent.mkdir(parents=True, exist_ok=True)
@@ -323,6 +319,11 @@ class PhraseQA:
                     "background": _grammar([], self.fillers, background=True),
                     "competitor": _grammar([(self.target, 0), *((chain, 1) for chain in self.chains)], self.fillers),
                 }
+                if self.opening_chains:
+                    rivals = dict.fromkeys((*self.chains, *self.opening_chains))
+                    grammar_paths["opening"] = _grammar(
+                        [(self.target, 0), *((chain, 1) for chain in rivals)], self.fillers
+                    )
                 for name, grammar in grammar_paths.items():
                     shutil.copytree(work / "lang", work / f"lang_{name}", symlinks=True)
                     symbols = f"lang_{name}/words.txt"
@@ -393,7 +394,10 @@ class PhraseQA:
                     (batch / "conf" / path.name).write_text(text, encoding="utf-8")
                 elif path.is_file():
                     shutil.copyfile(path, batch / "conf" / path.name)
-            with ThreadPoolExecutor(max_workers=3) as executor:
+            graphs = ("target", "background", "competitor")
+            if self.opening_chains and not tail_pass:
+                graphs += ("opening",)
+            with ThreadPoolExecutor(max_workers=len(graphs)) as executor:
                 for offset in range(0, len(entries), BATCH_SIZE):
                     chunk = entries[offset:offset + BATCH_SIZE]
                     by_key = {}
@@ -406,14 +410,18 @@ class PhraseQA:
                         by_key[key] = entry
                     (batch / "spk2utt").write_text("".join(f"{key} {key}\n" for key in by_key))
                     (batch / "wav.scp").write_text("".join(f"{key} {key}.wav\n" for key in by_key))
-                    graphs = ("target", "background", "competitor")
-                    decoded = list(executor.map(lambda graph: self._decode(batch, graph), graphs))
+                    decoded = dict(zip(graphs, executor.map(lambda graph: self._decode(batch, graph), graphs)))
                     for key, entry in by_key.items():
-                        target_alignment = decoded[0][1].get(key, [])
-                        rival_alignment = decoded[2][1].get(key, [])
+                        target_alignment = decoded["target"][1].get(key, [])
+                        rival_alignment = decoded["competitor"][1].get(key, [])
                         rival = tuple(word for word, _, _ in rival_alignment if not word.startswith(("f_", "<")))
-                        result = verdict(self.target, rival, [scores.get(key) for scores, _ in decoded],
-                                         target_alignment, rival_alignment)
+                        costs = [decoded[graph][0].get(key) for graph in ("target", "background", "competitor")]
+                        result = verdict(self.target, rival, costs, target_alignment, rival_alignment)
+                        if "opening" in decoded and (result is None or result[0]):
+                            opening_costs, opening_alignments = decoded["opening"]
+                            result = opening_repeat_verdict(
+                                self.target, costs[1], opening_costs.get(key), opening_alignments.get(key, [])
+                            ) or result
                         if result is not None:
                             output[entry["id"]] = result
                         elif not tail_pass:

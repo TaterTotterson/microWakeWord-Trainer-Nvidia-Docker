@@ -18,7 +18,7 @@ import uuid
 import zipfile
 
 from community_storage import (CATALOG, COMMUNITY_TTS_MODE, REPOSITORY, cleanup_jobs, job_records, owned_directory,
-                               read_json, storage_status, write_json)
+                               read_json, remove_job, storage_status, write_json)
 
 EVENT_PREFIX = "COMMUNITY_EVENT "
 
@@ -64,10 +64,12 @@ class CommunityWorker:
         write_json(self.root / "state.json", {**self.config, "account": self.account, "history": self.history})
 
     def _import_receipts(self):
-        for row in job_records(self.root):
+        receipts = job_records(self.root)
+        for row in receipts:
             if row.get("status") == "published" and row.get("trained_here"):
                 self.history[row["job_id"]] = {k: row.get(k) for k in (
                     "job_id", "issue", "phrase", "safe_word", "finished_at", "account", "commit")}
+        return receipts
 
     def environment(self):
         env = os.environ.copy()
@@ -329,6 +331,20 @@ class CommunityWorker:
                 return
             self.logs.append(line.rstrip()[:2000])
 
+    def _cleanup_closed_jobs(self, receipts):
+        for row in receipts:
+            if row.get("status") != "published" or row.get("issue_closed") is not True:
+                continue
+            with self.lock:
+                self.message = "Removing published community job data…"
+            job_id = row["job_id"]
+            try:
+                remove_job(self.root, job_id)
+            except (OSError, ValueError) as error:
+                self._line(f"Automatic cleanup for {job_id} deferred: {error}")
+            else:
+                self._line(f"Cleaned up published community job {job_id}.")
+
     def _run_poll(self, slot):
         env = self.environment()
         env.update(MW_APP_WORKER="1", MW_APP_PYTHON=sys.executable, MW_ONCE="1", MW_MAX_JOBS="1",
@@ -361,16 +377,23 @@ class CommunityWorker:
             if code not in (0, 130, 143):
                 raise RuntimeError("The community watcher stopped. See its log for details.")
         finally:
-            proc.stdout.close()
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=30)
-            with self.lock:
-                self.process = None
-                self.active = self.progress = None
-                self._import_receipts()
-                self._save()
-                self._storage = {}
+            try:
+                proc.stdout.close()
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=30)
+                with self.lock:
+                    self.active = self.progress = None
+                    receipts = self._import_receipts()
+                    self._save()
+                # Keep the worker busy until cleanup finishes so manual
+                # cleanup and the next job cannot race this deletion.
+                self._cleanup_closed_jobs(receipts)
+            finally:
+                with self.lock:
+                    self.process = None
+                    self.active = self.progress = None
+                    self._storage = {}
 
     def _loop(self):
         while not self.shutdown_event.is_set():

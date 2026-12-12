@@ -61,7 +61,7 @@ class FakeBalancedGenerator(Generator):
     def engines(self):
         return ["qwen3", "pocket"]
 
-    def generate_balanced_batch(self, engine, group, kind, count, prefix):
+    def generate_balanced_batch(self, engine, group, kind, count, prefix, *, refill=False):
         self.calls.append((engine, group, kind, prefix))
         destination = self.raw_dir / f"{engine}-{group}-{kind}-{prefix}"
         destination.mkdir(parents=True)
@@ -74,7 +74,7 @@ class FakeBalancedGenerator(Generator):
             paths.append(path)
         return entries, paths
 
-    def qualify_direct_candidates(self, engine, entries, paths, prefix="", *, semantic=False):
+    def qualify_direct_candidates(self, engine, entries, paths, prefix=""):
         if "young_child" in prefix and (self.reject_all_young or (self.reject_first_young and "main" in prefix)):
             return []
         return paths
@@ -132,19 +132,6 @@ class ChildVoiceMixTests(unittest.TestCase):
                         self.assertEqual(command[command.index(flag)+1], str(batch_size))
                     self.assertTrue(all(Path(entry["ref_audio"]).is_file() for entry in entries))
                     self.assertTrue(all(entry["ref_text"] == "This is the actual reference transcript." for entry in entries))
-
-    def test_cuda_qa_libraries_do_not_leak_into_tensorflow_environment(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            instance = Generator(self.arguments(root))
-            instance.env["LD_LIBRARY_PATH"] = "/usr/local/cuda/lib64"
-            venv = root/".recorder-venv"
-            paths = [venv/f"lib/python3.12/site-packages/nvidia/{package}/lib" for package in ("cublas", "cudnn")]
-            for path in paths:
-                path.mkdir(parents=True)
-            env = instance._reference_qa_environment(venv/"bin/python")
-            self.assertEqual(env["LD_LIBRARY_PATH"].split(os.pathsep), [*(str(path.resolve()) for path in paths), "/usr/local/cuda/lib64"])
-            self.assertEqual(instance.env["LD_LIBRARY_PATH"], "/usr/local/cuda/lib64")
 
     def test_nvidia_wav_loader_obeys_source_speaker_splits(self):
         script = Path(__file__).resolve().parents[1] / "cli/wake_word_sample_augmenter"
@@ -211,20 +198,24 @@ class ChildVoiceMixTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "speaker leakage"):
                 read_sample_metadata(root)
 
-    def test_balanced_candidates_require_working_phrase_verification(self):
+    def test_balanced_candidates_use_repeat_qa_decisions(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             instance = Generator(self.arguments(root))
-            path = root / "candidate.wav"
+            paths = [root / "single.wav", root / "double.wav"]
 
-            def unavailable_verifier(command, **kwargs):
+            def repeat_verifier(command, **kwargs):
+                self.assertEqual(kwargs["env"], instance.env)
                 output = Path(command[command.index("--output-jsonl") + 1])
                 output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_text(json.dumps({"id": "candidate", "accepted": True, "semantic_checked": False}) + "\n")
+                rows = [
+                    {"id": "single", "accepted": True},
+                    {"id": "double", "accepted": False, "reason": "repeated_opening"},
+                ]
+                output.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
-            with patch.object(instance, "_reference_qa_python", return_value=Path("python")), patch.object(tts_generator, "run", side_effect=unavailable_verifier):
-                with self.assertRaisesRegex(RuntimeError, "Phrase verification is unavailable"):
-                    instance.qualify_direct_candidates("qwen3", [{"id": "candidate"}], [path], semantic=True)
+            with patch.object(instance, "_reference_qa_python", return_value=Path("python")), patch.object(tts_generator, "run", side_effect=repeat_verifier):
+                self.assertEqual(instance.qualify_direct_candidates("qwen3", [], paths), paths[:1])
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for corpus normalization")
     def test_rejected_child_clips_refill_same_age_quota_and_keep_metadata(self):
@@ -246,7 +237,8 @@ class ChildVoiceMixTests(unittest.TestCase):
             for row in rows.values():
                 self.assertEqual(row["split"], speaker_split(row["speaker_id"]))
 
-    def test_missing_child_quota_does_not_replace_previous_corpus(self):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for corpus normalization")
+    def test_missing_child_quota_keeps_previous_corpus_and_resumes_accepted_clips(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             manifest = fixture_pool(root)
@@ -259,6 +251,26 @@ class ChildVoiceMixTests(unittest.TestCase):
             with patch.object(tts_balanced, "prepare_pool", return_value=manifest), self.assertRaisesRegex(RuntimeError, "adult voices cannot replace"):
                 instance.generate()
             self.assertEqual(sentinel.read_bytes(), b"previous accepted corpus")
+            refill_modes = [(engine, kind) for engine, group, kind, prefix in instance.calls
+                            if group == "young_child" and prefix.startswith("refill")]
+            self.assertEqual(refill_modes[:3], [("qwen3", "clone"), ("pocket", "clone"), ("qwen3", "design")])
+            valid = {path.name: path.read_bytes() for path in instance.final_dir.glob("*.wav")}
+            self.assertEqual(len(valid), 3)
+            damaged = next(name for name, row in instance.sample_metadata.items() if row["age_group"] == "adult")
+            del valid[damaged]
+            (instance.final_dir / damaged).write_bytes(b"damaged")
+
+            retry = FakeBalancedGenerator(args)
+            retry.serial = instance.serial
+            with patch.object(tts_balanced, "prepare_pool", return_value=manifest):
+                retry.generate()
+            self.assertEqual({group for _, group, _, _ in retry.calls}, {"young_child", "adult"})
+            self.assertTrue(all(prefix.startswith("refill") for _, _, _, prefix in retry.calls))
+            output = args.output_dir
+            for name, audio in valid.items():
+                self.assertEqual((output / name).read_bytes(), audio)
+            self.assertEqual(set(read_sample_metadata(output)), {path.name for path in output.glob("*.wav")})
+            self.assertTrue(retry.cache_hit())
 
     @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg is required for voice variations")
     def test_small_pitch_and_speed_changes_preserve_source_identity(self):

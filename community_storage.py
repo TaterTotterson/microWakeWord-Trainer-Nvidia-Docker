@@ -117,8 +117,11 @@ def job_records(root: Path) -> list[dict]:
     for item in jobs.iterdir():
         if item.is_symlink() or not item.is_dir() or not JOB_ID.fullmatch(item.name):
             continue
-        receipt = read_json(item / "job.json")
-        if receipt.get("job_id") == item.name and receipt.get("repository") == REPOSITORY:
+        receipt_path = item / "job.json"
+        if receipt_path.is_symlink():
+            continue
+        receipt = read_json(receipt_path)
+        if isinstance(receipt, dict) and receipt.get("job_id") == item.name and receipt.get("repository") == REPOSITORY:
             records.append(receipt)
     return records
 
@@ -135,6 +138,21 @@ def storage_status(root: Path, active: bool = False) -> dict:
     }
 
 
+def remove_job(root: Path, job_id: str) -> None:
+    """Remove private job files, keeping its receipt until deletion can finish."""
+    job = job_directory(root, job_id)
+    receipt_path = job / "job.json"
+    for path in job.iterdir():
+        if path == receipt_path:
+            continue
+        if path.is_symlink() or not path.is_dir():
+            path.unlink()
+        else:
+            shutil.rmtree(path)
+    receipt_path.unlink()
+    job.rmdir()
+
+
 def cleanup_jobs(root: Path, *, include_unfinished: bool = False) -> dict:
     # Caller holds the community operation lock and refuses cleanup while a
     # worker is running. rmtree unlinks input links without following them.
@@ -145,7 +163,7 @@ def cleanup_jobs(root: Path, *, include_unfinished: bool = False) -> dict:
             continue
         job = job_directory(root, receipt["job_id"])
         size = tree_bytes(job)
-        shutil.rmtree(job)
+        remove_job(root, receipt["job_id"])
         removed.append(receipt["job_id"])
         reclaimed += size
     return {"removed_jobs": len(removed), "reclaimed_bytes": reclaimed}

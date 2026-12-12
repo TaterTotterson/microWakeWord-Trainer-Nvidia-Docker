@@ -27,9 +27,8 @@ Qwen Base uses CUDA and Pocket TTS uses CPU to clone references.
 Qwen VoiceDesign adds requested child/teen voices, targeting about 20% of those
 age groups. Multiple references, seeds, engines, speed changes of 0.94–1.06, and
 occasional pitch changes of +/-0.6 semitones add variation. Each final candidate
-gets acoustic and phrase checks after the transformations. Whisper uses CUDA when
-available, with CPU fallback; voice-activity and waveform checks also do CPU work.
-The log identifies the Whisper device and reports checking progress.
+gets acoustic checks after the transformations. Kaldi checks supported English
+clips for repeated openings and full phrases on the CPU.
 
 Rejected clips are replaced within the same age group, with at most 18 refill
 rounds per group. Adult clips cannot fill a missing child quota. An unsuccessful
@@ -214,7 +213,7 @@ The language picker lists Qwen3-TTS, Pocket TTS, and available Piper voices.
 - Pocket TTS 4.0.1 clones references for English, French, German, Italian, Portuguese, and Spanish. The English balanced mix uses the JIBO/SpeechOcean pool; other languages use accepted Qwen/Piper carriers.
 - OmniVoice and MOSS are retired from generation, including refill and recovery attempts. Their cached environments remain visible under data cleanup.
 - Qwen VoiceDesign creates fresh voice conditions; Qwen Base and Pocket clone reference speakers. Variations retain the source speaker identity and split. Pocket caches reference states by audio content and language.
-- Final balanced clips still pass acoustic, VAD, and Whisper phrase checks after pitch/tempo changes. Missing child quotas are refilled within the same age group.
+- Final balanced clips pass acoustic and voice-activity checks after pitch and tempo changes. Kaldi checks for repeated openings and full phrases in supported English clips. Missing child quotas are refilled within the same age group.
 
 Pocket runs on CPU with two threads by default (`MWW_POCKET_THREADS` overrides this); Qwen uses CUDA. Separate environments keep Pocket's NumPy/PyTorch packages away from TensorFlow training. Models download into the selected data folder on first use.
 

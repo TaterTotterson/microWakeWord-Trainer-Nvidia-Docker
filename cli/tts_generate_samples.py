@@ -56,7 +56,7 @@ from cli.tts_balanced import BalancedVoiceGeneration  # noqa: E402
 from tts_resume import TTSCommandRetry  # noqa: E402
 
 
-GENERATOR_VERSION = "modern-tts-v19-qwen-pocket-direct-corpus-safe-limits-child-reference-mix"
+GENERATOR_VERSION = "modern-tts-v20-qwen-pocket-direct-corpus-safe-limits-child-reference-mix-kaldi-repeat-qa"
 VOICE_BANK_VERSION = "modern-tts-voice-bank-v1-native-random-qualified-single-utterance"
 COMPATIBLE_VOICE_BANK_VERSIONS = {
     VOICE_BANK_VERSION,
@@ -692,20 +692,8 @@ class Generator(BalancedVoiceGeneration):
                 return candidate
         raise RuntimeError(
             "Reference QA requires the trainer recorder environment with "
-            "Faster Whisper and Silero VAD installed."
+            "Silero VAD installed."
         )
-
-    def _reference_qa_environment(self, python: Path) -> dict[str, str]:
-        """Restore STT CUDA libraries only for the isolated QA subprocess."""
-        env = dict(self.env)
-        venv = python.parent.parent
-        libraries = []
-        for package in ("cublas", "cudnn"):
-            libraries.extend(str(path.resolve()) for path in sorted(venv.glob(f"lib*/python*/site-packages/nvidia/{package}/lib")) if path.is_dir())
-        if libraries:
-            existing = env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
-            env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*libraries, *(path for path in existing if path)]))
-        return env
 
     def _validate_generated_references(
         self,
@@ -987,7 +975,7 @@ class Generator(BalancedVoiceGeneration):
         generation_command: list[str],
         prefix: str,
         *,
-        speech_only: bool,
+        retry_rounds: int,
         input_flag: str,
         batch_flag: str | None = None,
     ) -> list[Path]:
@@ -996,10 +984,6 @@ class Generator(BalancedVoiceGeneration):
         pending = {entry["id"]: entry for entry in entries}
         accepted_ids: set[str] = set()
         label = prefix or "main"
-        retry_rounds = (
-            OMNIVOICE_CORPUS_RETRY_ROUNDS if speech_only else MOSS_CORPUS_RETRY_ROUNDS
-        )
-        gate_name = "speech" if speech_only else "semantic"
         for qa_round in range(1, retry_rounds + 2):
             if engine == ENGINE_MOSS:
                 for item_id in pending:
@@ -1035,8 +1019,8 @@ class Generator(BalancedVoiceGeneration):
                 for item_id in pending
                 if (destination / f"{item_id}.wav").is_file()
             ]
-            qa_input = self.build_dir / f"{engine}_{label}.{gate_name}-{qa_round}.jsonl"
-            qa_output = self.build_dir / f"{engine}_{label}.{gate_name}-{qa_round}.results.jsonl"
+            qa_input = self.build_dir / f"{engine}_{label}.speech-{qa_round}.jsonl"
+            qa_output = self.build_dir / f"{engine}_{label}.speech-{qa_round}.results.jsonl"
             write_jsonl(qa_input, candidates)
             if candidates:
                 qa_command = [
@@ -1053,8 +1037,6 @@ class Generator(BalancedVoiceGeneration):
                     "--download-root",
                     str(self.data_dir / "auto_train_models"),
                 ]
-                if speech_only:
-                    qa_command.append("--speech-only")
                 run(
                     qa_command,
                     env=self.env,
@@ -1080,16 +1062,15 @@ class Generator(BalancedVoiceGeneration):
                 (destination / f"{item_id}.wav").unlink(missing_ok=True)
             if qa_round > retry_rounds:
                 log(
-                    f"⚠️ {engine} {gate_name} gate dropped {len(pending)} persistent "
+                    f"⚠️ {engine} speech gate dropped {len(pending)} persistent "
                     "bad decode(s); another engine will fill them."
                 )
                 break
             log(
-                f"→ {engine} {gate_name} gate repair {qa_round}: regenerating "
+                f"→ {engine} speech gate repair {qa_round}: regenerating "
                 f"{len(pending)} bad decode(s)"
-                + (" without STT" if speech_only else "")
             )
-            retry_input = self.build_dir / f"{engine}_{label}.{gate_name}-retry-{qa_round}.jsonl"
+            retry_input = self.build_dir / f"{engine}_{label}.speech-retry-{qa_round}.jsonl"
             write_jsonl(retry_input, list(pending.values()))
             retry_command = list(generation_command)
             retry_command[retry_command.index(input_flag) + 1] = str(retry_input)
@@ -1165,7 +1146,7 @@ class Generator(BalancedVoiceGeneration):
                 destination,
                 generation_command,
                 prefix,
-                speech_only=True,
+                retry_rounds=OMNIVOICE_CORPUS_RETRY_ROUNDS,
                 input_flag="--test_list",
                 batch_flag="--batch_size",
             )
@@ -1201,7 +1182,7 @@ class Generator(BalancedVoiceGeneration):
                 destination,
                 generation_command,
                 prefix,
-                speech_only=False,
+                retry_rounds=MOSS_CORPUS_RETRY_ROUNDS,
                 input_flag="--input-jsonl",
             )
         return sorted(destination.glob(f"{engine}_{prefix}*.wav"))
@@ -1390,8 +1371,6 @@ class Generator(BalancedVoiceGeneration):
         entries: list[dict],
         paths: list[Path],
         prefix: str = "",
-        *,
-        semantic: bool = False,
     ) -> list[Path]:
         entries_by_id = {entry["id"]: entry for entry in entries}
         candidates = []
@@ -1427,16 +1406,12 @@ class Generator(BalancedVoiceGeneration):
                 "--profile",
                 engine,
             ]
-        if not semantic:
-            command.extend(("--speech-only", "--detect-repeats"))
-        run(command, env=self._reference_qa_environment(Path(command[0])))
+        run(command, env=self.env)
         results = [
             json.loads(line)
             for line in qa_output.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        if semantic and any(not result.get("semantic_checked") for result in results):
-            raise RuntimeError("Phrase verification is unavailable; refusing unchecked balanced samples")
         accepted_ids = {result["id"] for result in results if result.get("accepted")}
         rejected = Counter(result.get("reason", "unknown") for result in results if not result.get("accepted"))
         if rejected:
@@ -1681,6 +1656,7 @@ class Generator(BalancedVoiceGeneration):
                 "minimum_rms": 0.004,
                 "maximum_clipped_ratio": 0.01,
                 "provider_specific_acoustic_gate": True,
+                "repeat_checks": "kaldi_where_supported",
                 "static_and_broadband_noise_gate": True,
                 "exact_duplicate_gate": True,
                 "qwen_max_acoustic_tokens": 48,

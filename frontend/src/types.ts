@@ -158,6 +158,10 @@ export interface WakeWordItem extends JsonRecord {
   dual_model?: boolean;
   bundle_url?: string;
   openwakeword_model_url?: string;
+  calibration_recall?: number | null;
+  calibration_false_accepts_per_hour?: number | null;
+  openwakeword_quality_status?: string;
+  nanowakeword_quality_status?: Record<string, string>;
   wake_boundary_available?: boolean;
   wake_boundary_model_url?: string;
   wake_boundary_threshold?: number;

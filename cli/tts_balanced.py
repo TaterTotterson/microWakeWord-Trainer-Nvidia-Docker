@@ -12,14 +12,17 @@ import json
 import math
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 
+from tts_resume import file_digest
 from tts_config import ENGINE_POCKET, ENGINE_PIPER, ENGINE_QWEN3, distribute_samples
 from voice_mix import AGE_LABELS, AGE_WEIGHTS, SAMPLE_METADATA_NAME, VOICE_MIX_VERSION, speaker_split, weighted_counts
 from cli.child_voice_data import DATA_VERSION, ReferencePool, load_pool, prepare_pool
 
 
+BALANCED_PROGRESS_NAME = ".balanced-progress.json"
 DESIGNED_CHILD_SHARE = 0.20
 TAKE_SPEEDS = (1.0, 0.97, 1.03, 0.94, 1.06)
 TAKE_PITCHES = (0.0, 0.0, 0.0, -0.6, 0.6)
@@ -110,10 +113,13 @@ class BalancedVoiceGeneration:
             entries.append(entry)
         return entries
 
-    def generate_balanced_batch(self, engine: str, group: str, kind: str, count: int, prefix: str):
+    def generate_balanced_batch(self, engine: str, group: str, kind: str, count: int, prefix: str, *, refill: bool = False):
         # Keep model invocations bounded even when filling a 50k-sample corpus.
         # Extra candidates replace QA rejections in the same age bucket.
         requested = max(count + 2, math.ceil(count * 1.2))
+        if refill:
+            # Shortfalls after QA need more candidates than the original allocation.
+            requested = max(requested, min(max(16, 4 * count), 1024))
         destination = self.raw_dir / f"{engine}_{group}_{kind}_{prefix}"
         destination.mkdir(parents=True, exist_ok=True)
         if engine == ENGINE_PIPER:
@@ -172,16 +178,96 @@ class BalancedVoiceGeneration:
             prepared.append(path)
         return prepared
 
-    def _accept_balanced_batch(self, engine, group, kind, count, prefix, accepted):
-        entries, raw_paths = self.generate_balanced_batch(engine, group, kind, count, prefix)
+    def _accept_balanced_batch(self, engine, group, kind, count, prefix, accepted, *, refill=False):
+        entries, raw_paths = self.generate_balanced_batch(engine, group, kind, count, prefix, refill=refill)
         final_candidates = self._prepare_balanced_variations(raw_paths)
-        qualified = self.qualify_direct_candidates(engine, entries, final_candidates, prefix=f"{group}_{kind}_{prefix}", semantic=True)
-        normalized = self.normalize(qualified, len(accepted), count)
+        qualified = self.qualify_direct_candidates(engine, entries, final_candidates, prefix=f"{group}_{kind}_{prefix}")
+        normalized = self.normalize(qualified, self.next_balanced_sample, count)
+        self.next_balanced_sample += len(normalized)
         accepted.extend(normalized)
         self.balanced_carriers[group].extend(normalized)
         self.actual_counts[engine] = self.actual_counts.get(engine, 0) + len(normalized)
         self.actual_age_counts[group] += len(normalized)
         return len(normalized)
+
+    def _restore_balanced_progress(self, plan, targets):
+        checkpoint = self.build_dir / BALANCED_PROGRESS_NAME
+        fresh = {
+            "version": 1, "signature": self.signature(), "next_job": 0, "next_refill": 0,
+            "offsets": {}, "samples": {}, "normalization_rejections": {},
+        }
+        try:
+            saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        if (not isinstance(saved, dict) or saved.get("version") != fresh["version"]
+                or saved.get("signature") != fresh["signature"]
+                or any(not isinstance(saved.get(key), type(fresh[key])) for key in fresh)):
+            shutil.rmtree(self.build_dir, ignore_errors=True)
+            saved = fresh
+        else:
+            # Only the final clips that passed QA are safe to carry into a new run.
+            shutil.rmtree(self.raw_dir, ignore_errors=True)
+        self.raw_dir.mkdir(parents=True, exist_ok=True)
+        self.final_dir.mkdir(parents=True, exist_ok=True)
+
+        self.balanced_attempts = Counter({tuple(key.split(":")): value for key, value in saved["offsets"].items()})
+        self.balanced_carriers = defaultdict(list)
+        self.actual_age_counts = Counter()
+        self.actual_counts = {}
+        self.normalization_rejections = Counter(saved["normalization_rejections"])
+        self.accepted_hashes.clear()
+        self.sample_metadata.clear()
+        accepted = []
+        intact = {}
+        for name, record in saved["samples"].items():
+            if not re.fullmatch(r"[0-9]+\.wav", name) or not isinstance(record, dict):
+                continue
+            metadata = record.get("metadata")
+            if not isinstance(metadata, dict):
+                continue
+            group, engine = metadata.get("age_group"), metadata.get("engine")
+            if (metadata.get("file") != name or engine not in plan.get(group, {})
+                    or self.actual_age_counts[group] >= targets[group]):
+                continue
+            path = self.final_dir / name
+            try:
+                digest = file_digest(path)
+            except OSError:
+                continue
+            if digest != record.get("sha256") or digest in self.accepted_hashes:
+                continue
+            accepted.append(path)
+            intact[name] = record
+            self.sample_metadata[name] = metadata
+            self.accepted_hashes.add(digest)
+            self.balanced_carriers[group].append(path)
+            self.actual_age_counts[group] += 1
+            self.actual_counts[engine] = self.actual_counts.get(engine, 0) + 1
+        saved["samples"] = intact
+        self.next_balanced_sample = max((int(path.stem) for path in accepted), default=-1) + 1
+        if accepted:
+            self.log_balanced(f"→ Resuming with {len(accepted)} age-balanced clips that already passed QA")
+        return saved, accepted
+
+    def _save_balanced_progress(self, state, new_paths):
+        for path in new_paths:
+            state["samples"][path.name] = {"metadata": self.sample_metadata[path.name], "sha256": file_digest(path)}
+        state["offsets"] = {":".join(key): value for key, value in self.balanced_attempts.items()}
+        state["normalization_rejections"] = dict(self.normalization_rejections)
+        checkpoint = self.build_dir / BALANCED_PROGRESS_NAME
+        temporary = checkpoint.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(checkpoint)
+
+    def _try_balanced_batch(self, engine, group, kind, count, prefix, accepted, failures, *, refill=False):
+        try:
+            self._accept_balanced_batch(engine, group, kind, count, prefix, accepted, refill=refill)
+        except self.ffmpeg_error_type:
+            raise
+        except Exception as error:
+            failures.append(f"{engine}/{group}: {error}")
+            self.log_balanced(f"⚠️ {engine} {group} {kind} failed; preserving its age quota: {error}")
 
     def generate_balanced(self) -> None:
         self.log_balanced("→ Preparing shared JIBO and SpeechOcean reference voices")
@@ -191,14 +277,9 @@ class BalancedVoiceGeneration:
             self.log_balanced("✅ Reusing the matching age-balanced TTS corpus")
             return
         self.preflight_pocket_cloning()
-        shutil.rmtree(self.build_dir, ignore_errors=True)
-        self.raw_dir.mkdir(parents=True, exist_ok=True)
-        self.final_dir.mkdir(parents=True, exist_ok=True)
-        self.balanced_attempts = Counter()
-        self.balanced_carriers = defaultdict(list)
-        self.actual_age_counts = Counter()
         plan = self.balanced_plan()
-        accepted = []
+        targets = weighted_counts(self.args.samples, AGE_WEIGHTS)
+        state, accepted = self._restore_balanced_progress(plan, targets)
         jobs = []
         self.log_balanced("===== NVIDIA voice mix: 50% children, 10% teenagers, 40% adults =====")
         for group, counts in plan.items():
@@ -217,33 +298,45 @@ class BalancedVoiceGeneration:
                 else:
                     jobs.append((engine, group, "direct" if engine == ENGINE_PIPER else "clone", count))
         failures = []
-        for job_index, (engine, group, kind, count) in enumerate(jobs):
-            try:
-                self._accept_balanced_batch(engine, group, kind, count, f"main{job_index}", accepted)
-            except self.ffmpeg_error_type:
-                raise
-            except Exception as error:
-                failures.append(f"{engine}/{group}: {error}")
-                self.log_balanced(f"⚠️ {engine} {group} {kind} failed; preserving its age quota: {error}")
-        for group, target in weighted_counts(self.args.samples, AGE_WEIGHTS).items():
-            missing = target - self.actual_age_counts[group]
-            providers = [engine for engine in (ENGINE_QWEN3, ENGINE_POCKET, ENGINE_PIPER) if engine in plan[group]]
+        for job_index in range(state["next_job"], len(jobs)):
+            engine, group, kind, count = jobs[job_index]
+            count = min(count, targets[group] - self.actual_age_counts[group])
+            previous = len(accepted)
+            if count > 0:
+                self._try_balanced_batch(engine, group, kind, count, f"main{job_index}", accepted, failures)
+            state["next_job"] = job_index + 1
+            self._save_balanced_progress(state, accepted[previous:])
+
+        for group, target in targets.items():
+            strategies = []
+            if ENGINE_QWEN3 in plan[group]:
+                strategies.append((ENGINE_QWEN3, "design" if group == "adult" else "clone"))
+            if ENGINE_POCKET in plan[group]:
+                strategies.append((ENGINE_POCKET, "clone"))
+            if ENGINE_QWEN3 in plan[group] and group != "adult":
+                strategies.append((ENGINE_QWEN3, "design"))
+            if ENGINE_PIPER in plan[group]:
+                strategies.append((ENGINE_PIPER, "direct"))
             for attempt in range(18):
+                missing = target - self.actual_age_counts[group]
                 if missing <= 0:
                     break
-                engine = providers[attempt % len(providers)]
-                kind = "design" if engine == ENGINE_QWEN3 and (group == "adult" or attempt % 2) else "direct" if engine == ENGINE_PIPER else "clone"
-                self.log_balanced(f"→ Refilling {missing} {group} samples with {engine}; age quota stays fixed")
-                try:
-                    self._accept_balanced_batch(engine, group, kind, missing, f"refill{attempt}", accepted)
-                except self.ffmpeg_error_type:
-                    raise
-                except Exception as error:
-                    failures.append(f"{engine}/{group}: {error}")
-                    self.log_balanced(f"⚠️ {engine} {group} refill failed: {error}")
-                missing = target - self.actual_age_counts[group]
+                engine, kind = strategies[attempt % len(strategies)]
+                previous = len(accepted)
+                prefix = f"refill{state['next_refill']}"
+                self.log_balanced(f"→ Refilling {missing} {group} samples with {engine} {kind}. Age quota stays fixed.")
+                self._try_balanced_batch(engine, group, kind, missing, prefix, accepted, failures, refill=True)
+                state["next_refill"] += 1
+                self._save_balanced_progress(state, accepted[previous:])
+            missing = target - self.actual_age_counts[group]
             if missing:
-                raise RuntimeError(f"Missing {missing} {group} samples after QA. The previous corpus is preserved; adult voices cannot replace the child quota. Last errors: {'; '.join(failures[-3:])}")
+                raise RuntimeError(f"Missing {missing} {group} samples after QA. Accepted clips were saved for retry. "
+                                   f"The child quota still applies, so adult voices cannot replace it. Last errors: {'; '.join(failures[-3:])}")
+
+        # A process can stop between writing a WAV and recording its QA receipt.
+        for path in self.final_dir.glob("*.wav"):
+            if path.name not in state["samples"]:
+                path.unlink()
         rows = [self.sample_metadata[path.name] for path in accepted]
         self.write_balanced_jsonl(self.final_dir / SAMPLE_METADATA_NAME, rows)
         source_credits = self.data_dir / "child-voices" / "ATTRIBUTION.txt"
@@ -264,7 +357,7 @@ class BalancedVoiceGeneration:
                 "source_speakers_used": len({row["speaker_id"] for row in rows if row.get("dataset") in {"jibo", "speechocean"}}),
                 "age_basis": "reference metadata or requested synthetic age; generated age is not independently verified",
             },
-            "qa": {"provider_specific_acoustic_gate": True, "final_audio_phrase_checks": True, "variations_checked_before_acceptance": True, "exact_duplicate_gate": True, "normalization_rejections": dict(self.normalization_rejections)},
+            "qa": {"provider_specific_acoustic_gate": True, "repeat_checks": "kaldi_where_supported", "variations_checked_before_acceptance": True, "exact_duplicate_gate": True, "normalization_rejections": dict(self.normalization_rejections)},
         }
         (self.final_dir / ".generation_manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         shutil.rmtree(self.output_dir, ignore_errors=True)

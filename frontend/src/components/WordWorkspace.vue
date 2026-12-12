@@ -39,6 +39,37 @@ const viewedVersion = computed({
 const language = computed(() => trainer.languages.find(item => item.code === props.word.language)?.label || props.word.language);
 const summary = computed(() => selected.value?.summary);
 const wakeModels = computed(() => (summary.value?.models || []).filter(model => model.id !== "wake_verifier"));
+const liveModelRows = computed(() => {
+  const word = catalog.value;
+  if (selected.value || !word) return [];
+  const rows: { label: string; detail?: string; quality?: string }[] = [];
+  const engines = word.available_engines || [];
+  if (engines.includes("micro_wake_word") || word.model_url) {
+    const { calibration_recall: recall, calibration_false_accepts_per_hour: falseAccepts } = word;
+    const metrics = [
+      typeof recall === "number" ? `${(recall * 100).toFixed(1)}% recall` : "",
+      typeof falseAccepts === "number" ? `${falseAccepts.toFixed(2)} false accepts/hr` : "",
+    ];
+    rows.push({ label: "MicroWakeWord", detail: metrics.filter(Boolean).join(" · ") });
+  }
+  if (engines.includes("open_wake_word") || word.openwakeword_model_url) {
+    rows.push({ label: "openWakeWord", quality: word.openwakeword_quality_status });
+  }
+  for (const architecture of word.nanowakeword_architectures || Object.keys(word.nanowakeword_models || {})) {
+    rows.push({
+      label: `NanoWakeWord ${architecture.toUpperCase()}`,
+      quality: word.nanowakeword_quality_status?.[architecture],
+    });
+  }
+  if (word.wake_boundary_available) {
+    const threshold = word.wake_boundary_threshold;
+    rows.push({
+      label: "Wake boundary",
+      detail: typeof threshold === "number" ? `Threshold ${threshold.toFixed(2)}` : "",
+    });
+  }
+  return rows;
+});
 const verifier = computed(() => selected.value ? versionVerifier(selected.value) : catalog.value?.wake_verifier);
 const roomMetrics = computed(() => (verifier.value?.metrics || []).filter(metric =>
   metric.label === "Genuine wakes kept in room mixes" || metric.label === "False wakes blocked in room mixes"));
@@ -193,8 +224,9 @@ function artifactUrls(): Record<string, string> {
   <section id="word-panel" role="tabpanel" :aria-labelledby="`word-tab-${tab}`" class="stack">
     <template v-if="tab === 'results'">
       <header class="word-results-heading">
-        <h3>{{ selected ? `${version(selected)} training results` : "Training results" }}</h3>
+        <h3>{{ selected ? `${version(selected)} training results` : hasPublication ? "Live model results" : "Training results" }}</h3>
         <p v-if="summary?.message">{{ summary.message }}</p>
+        <p v-else-if="!selected && hasPublication">The live bundle has no linked training report. Select a saved version to view its full results.</p>
       </header>
       <div class="word-results-grid">
         <section class="panel word-results-card" aria-labelledby="word-models-title">
@@ -203,8 +235,13 @@ function artifactUrls(): Record<string, string> {
             <div><strong>{{ model.label }}</strong><p>{{ modelHighlights(model) || model.message }}</p></div>
             <span class="pill" :class="model.tone">{{ model.rating }}</span>
           </div>
-          <p v-if="!wakeModels.length">{{ !selected && hasPublication ? "No saved training run is linked to this live bundle." : "No wake model results are available." }}</p>
-          <details v-else class="word-json">
+          <div v-for="model in liveModelRows" :key="model.label" class="word-model-row">
+            <div><strong>{{ model.label }}</strong><p v-if="model.detail">{{ model.detail }}</p></div>
+            <span v-if="model.quality === 'passed'" class="pill success">Passed validation</span>
+            <span v-else-if="model.quality === 'low_quality'" class="pill warning">Needs attention</span>
+          </div>
+          <p v-if="!wakeModels.length && !liveModelRows.length">No wake model results are available.</p>
+          <details v-if="wakeModels.length" class="word-json">
             <summary>More model details</summary>
             <article v-for="model in wakeModels" :key="model.id" class="result-model">
               <h3>{{ model.label }}</h3><p>{{ model.message }}</p>

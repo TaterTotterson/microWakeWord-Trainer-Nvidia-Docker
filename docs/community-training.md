@@ -52,10 +52,15 @@ Reusable datasets, child references, model downloads, voice caches, source
 checkouts, and Python runtimes use the trainer's shared input storage. Companion
 model runtimes and pretrained assets are also retained between jobs.
 
-**Clean up job data** previews the removable space and deletes published job
-folders. Optionally include unfinished jobs to discard their generation/training
-progress. Pause and wait for the worker to stop first. Shared inputs, the GitHub
-connection, catalog recovery files, and contribution history are retained.
+The worker automatically removes a job's local audio, features, checkpoints, and
+other job files after verifying publication and closing its GitHub issue. Shared
+inputs, the GitHub connection, catalog recovery files, and contribution history
+are retained. Jobs awaiting publication or issue closeout keep their workspaces
+for recovery.
+
+For older job folders, pause the worker and use **Clean up job data**. The preview
+shows how much space the published jobs use. Include unfinished jobs only when
+you want to discard their generation and training progress.
 
 The contribution count shows unique words successfully trained **and published by
 this installation**. Recovered pre-existing catalog packages do not earn new

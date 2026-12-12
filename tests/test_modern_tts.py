@@ -238,7 +238,7 @@ class ModernTtsTests(unittest.TestCase):
             def fake_qa(command, **_kwargs):
                 nonlocal qa_calls
                 qa_calls += 1
-                self.assertIn("--speech-only", command)
+                self.assertEqual(command[command.index("--phrase") + 1], instance.spoken_phrase)
                 qa_input = Path(command[command.index("--input-jsonl") + 1])
                 qa_output = Path(command[command.index("--output-jsonl") + 1])
                 candidates = [json.loads(line) for line in qa_input.read_text().splitlines()]
@@ -268,7 +268,7 @@ class ModernTtsTests(unittest.TestCase):
                     destination,
                     generation_command,
                     "",
-                    speech_only=True,
+                    retry_rounds=generator_module.OMNIVOICE_CORPUS_RETRY_ROUNDS,
                     input_flag="--test_list",
                     batch_flag="--batch_size",
                 )
@@ -338,34 +338,6 @@ class ModernTtsTests(unittest.TestCase):
         self.assertEqual(run_single.call_count, 1)
         self.assertEqual(retry_command[retry_command.index("--batch_size") + 1], "1")
         self.assertEqual(retried_ids, ["omni_prompt_0001"])
-
-    def test_reference_semantic_qa_rejects_noise_and_missing_words(self) -> None:
-        self.assertTrue(qa_module.transcript_matches_phrase("Hey, Tater.", "hey tater"))
-        self.assertTrue(qa_module.transcript_matches_phrase("Hey, gator.", "hey tater"))
-        self.assertFalse(qa_module.transcript_matches_phrase("Tater.", "hey tater"))
-        self.assertFalse(qa_module.transcript_matches_phrase("Hater.", "hey tater"))
-        self.assertFalse(qa_module.transcript_matches_phrase("Thanks for watching!", "hey tater"))
-        self.assertFalse(
-            qa_module.transcript_matches_phrase("Hey tater. Hey tater.", "hey tater")
-        )
-        self.assertFalse(qa_module.transcript_matches_phrase("Hey hey Tate", "hey tater"))
-        self.assertFalse(qa_module.transcript_matches_phrase("", "hey tater"))
-        self.assertEqual(
-            qa_module.semantic_rejection_reason("Ehhhhh...", "hey tater", 0.8),
-            "decoder_collapse",
-        )
-        self.assertEqual(
-            qa_module.semantic_rejection_reason("Hey tater. Hey tater.", "hey tater", 0.8),
-            "repeated_phrase",
-        )
-        self.assertEqual(
-            qa_module.semantic_rejection_reason("Hey hey Tate", "hey tater", 0.8),
-            "repeated_phrase",
-        )
-        self.assertEqual(
-            qa_module.semantic_rejection_reason("Hey Taylor", "hey tater", 0.8),
-            "phrase_mismatch",
-        )
 
     def test_omnivoice_sample_generation_requires_a_stable_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

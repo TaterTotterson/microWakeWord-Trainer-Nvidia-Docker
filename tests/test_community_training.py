@@ -163,6 +163,59 @@ class CommunityTests(unittest.TestCase):
         self.assertTrue(shared.is_file())
         self.assertFalse((self.worker.root / "jobs/issue-12").exists())
 
+    def test_worker_cleans_closed_jobs_after_saving_credit_and_keeps_shared_data(self):
+        job = self.receipt()
+        prepare_workspace(self.data, self.worker.root, 12)
+        shared_model = self.data / "tts-envs/shared-model"
+        shared_model.write_bytes(b"reused")
+        legacy = self.receipt(13, word="older")
+        pending = self.receipt(14, "publishing", "pending")
+        failed = self.receipt(15, "failed", "failed")
+        self.worker.config["enabled"] = True
+        process = Mock(stdout=io.StringIO(""))
+        process.poll.return_value = 0
+
+        def watcher_exit():
+            self.assertTrue((job / "scratch.wav").exists())
+            row = read_json(job / "job.json")
+            write_json(job / "job.json", {**row, "issue_closed": True})
+            return 0
+
+        process.wait.side_effect = watcher_exit
+        with patch("community_worker.subprocess.Popen", return_value=process):
+            self.worker._run_poll(None)
+
+        self.assertFalse(job.exists())
+        self.assertEqual(shared_model.read_bytes(), b"reused")
+        self.assertTrue(all(folder.is_dir() for folder in (legacy, pending, failed)))
+        self.assertIn("issue-12", read_json(self.worker.root / "state.json")["history"])
+        self.assertIn("Cleaned up published community job issue-12.", self.worker.logs)
+
+    def test_worker_retries_failed_cleanup_with_receipt_intact(self):
+        job = self.receipt()
+        workspace = prepare_workspace(self.data, self.worker.root, 12)
+        row = read_json(job / "job.json")
+        write_json(job / "job.json", {**row, "issue_closed": True})
+        self.worker.config["enabled"] = True
+
+        def watcher():
+            process = Mock(stdout=io.StringIO(""))
+            process.wait.return_value = process.poll.return_value = 0
+            return process
+
+        with (patch("community_worker.subprocess.Popen", return_value=watcher()),
+              patch("community_storage.shutil.rmtree", side_effect=PermissionError("busy"))):
+            self.worker._run_poll(None)
+        self.assertTrue(workspace.is_dir())
+        self.assertTrue(read_json(job / "job.json")["issue_closed"])
+        self.assertIsNone(self.worker.process)
+        self.assertTrue(any("Automatic cleanup for issue-12 deferred" in line for line in self.worker.logs))
+
+        with patch("community_worker.subprocess.Popen", return_value=watcher()):
+            self.worker._run_poll(None)
+        self.assertFalse(job.exists())
+        self.assertIn("issue-12", read_json(self.worker.root / "state.json")["history"])
+
     def test_cleanup_preserves_unfinished_jobs_catalog_auth_and_personal_data(self):
         self.receipt()
         unfinished = self.receipt(13, "publishing", "hey_spud")
@@ -427,6 +480,7 @@ class CommunityPublicationTests(unittest.TestCase):
         self.calls = []
         self.original_command = community_job.command
         self.fail_push = False
+        self.fail_close = False
         self.cwd = Path.cwd(); os.chdir(self.repo); self.addCleanup(os.chdir, self.cwd)
         env = dict(WAKE_WORD_ISSUE_NUMBER="12", MW_COMMUNITY_ROOT=str(self.community),
                    TATER_WAKE_DATA_DIR=str(self.data), MW_COMMUNITY_ACCOUNT="fixture")
@@ -441,6 +495,8 @@ class CommunityPublicationTests(unittest.TestCase):
 
     def command(self, *args, **kwargs):
         self.calls.append(args)
+        if args[:3] == ("gh", "issue", "close") and self.fail_close:
+            raise subprocess.CalledProcessError(1, args)
         if args[0] == "gh":
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[:2] == ("git", "push") and self.fail_push:
@@ -463,36 +519,12 @@ class CommunityPublicationTests(unittest.TestCase):
         train.assert_called_once()
         receipt = read_json(self.community / "jobs/issue-12/job.json")
         self.assertEqual(receipt["status"], "published")
+        self.assertTrue(receipt["issue_closed"])
         self.assertTrue(receipt["trained_here"])
         self.assertEqual(receipt["commit"], self.git(self.repo, "rev-parse", "origin/main").strip())
         self.assertTrue(any(call[:3] == ("gh", "issue", "close") for call in self.calls))
         for suffix in SUFFIXES:
             self.assertTrue(self.git(self.repo, "show", f"origin/main:microWakeWordsV11/hey_tater{suffix}"))
-
-    def test_failed_push_keeps_complete_models_for_retry_without_retraining(self):
-        self.fail_push = True
-        with patch.object(community_job, "train", side_effect=self.trained) as train, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(community_job.run(), 75)
-            self.assertEqual(read_json(self.community / "jobs/issue-12/job.json")["status"], "publishing")
-            self.assertFalse(any(call[:3] == ("gh", "issue", "close") for call in self.calls))
-            self.fail_push = False
-            self.assertEqual(community_job.run(), 0)
-        train.assert_called_once()
-        self.assertTrue(read_json(self.community / "jobs/issue-12/job.json")["trained_here"])
-
-    def test_discarding_job_scratch_preserves_pending_publication_and_credit(self):
-        self.fail_push = True
-        with patch.object(community_job, "train", side_effect=self.trained) as train, contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(community_job.run(), 75)
-            worker = CommunityWorker(ROOT, self.data, acquire_slot=Mock(), release_slot=Mock(), readiness=Mock())
-            self.assertEqual(worker.cleanup(include_unfinished=True)["removed_jobs"], 1)
-            self.assertTrue((self.community / "pending-publications/issue-12.json").is_file())
-            self.fail_push = False
-            self.assertEqual(community_job.run(), 0)
-            worker._import_receipts()
-            self.assertEqual(worker.status()["completed_words"], 1)
-        train.assert_called_once()
-        self.assertFalse((self.community / "pending-publications/issue-12.json").exists())
 
     def test_publication_restores_the_missing_esphome_manifest_without_retraining(self):
         workspace = self.community / "jobs/issue-12/data"
@@ -536,6 +568,41 @@ class CommunityPublicationTests(unittest.TestCase):
                 community_job.run()
         self.assertEqual(self.git(self.repo, "status", "--porcelain"), "")
 
+    def test_failed_issue_close_keeps_published_job_available_for_recovery(self):
+        self.fail_close = True
+        with patch.object(community_job, "train", side_effect=self.trained), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(subprocess.CalledProcessError):
+                community_job.run()
+        job = self.community / "jobs/issue-12"
+        receipt = read_json(job / "job.json")
+        self.assertEqual(receipt["status"], "published")
+        self.assertNotIn("issue_closed", receipt)
+        self.assertTrue((job / "data").is_dir())
+
+    def test_failed_push_keeps_complete_models_for_retry_without_retraining(self):
+        self.fail_push = True
+        with patch.object(community_job, "train", side_effect=self.trained) as train, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(community_job.run(), 75)
+            self.assertEqual(read_json(self.community / "jobs/issue-12/job.json")["status"], "publishing")
+            self.assertFalse(any(call[:3] == ("gh", "issue", "close") for call in self.calls))
+            self.fail_push = False
+            self.assertEqual(community_job.run(), 0)
+        train.assert_called_once()
+        self.assertTrue(read_json(self.community / "jobs/issue-12/job.json")["trained_here"])
+
+    def test_discarding_job_scratch_preserves_pending_publication_and_credit(self):
+        self.fail_push = True
+        with patch.object(community_job, "train", side_effect=self.trained) as train, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(community_job.run(), 75)
+            worker = CommunityWorker(ROOT, self.data, acquire_slot=Mock(), release_slot=Mock(), readiness=Mock())
+            self.assertEqual(worker.cleanup(include_unfinished=True)["removed_jobs"], 1)
+            self.assertTrue((self.community / "pending-publications/issue-12.json").is_file())
+            self.fail_push = False
+            self.assertEqual(community_job.run(), 0)
+            worker._import_receipts()
+            self.assertEqual(worker.status()["completed_words"], 1)
+        train.assert_called_once()
+        self.assertFalse((self.community / "pending-publications/issue-12.json").exists())
 
     def test_retries_v11_package_with_verifier_without_retraining(self):
         def trained_with_verifier(workspace, phrase, word):

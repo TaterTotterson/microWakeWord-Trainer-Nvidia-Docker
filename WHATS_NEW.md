@@ -1,3 +1,5 @@
-- **Better checks for short and custom wake phrases.** For English training audio, the Trainer can keep a clip when Faster Whisper uses a different spelling but Kaldi confirms the intended pronunciation.
-- **Repeated phrases are caught earlier.** Kaldi checks for a second utterance of the phrase you entered. The Trainer filters static and silence before accepting generated audio.
-- **The pronunciation check runs locally.** The Trainer downloads and caches the shared Kaldi model and runtime on the first English training run. Existing audio checks support other training languages.
+- **Faster checks for generated speech.** Acoustic checks filter static and silence. Kaldi checks English clips for repeated openings and full phrases, and generated-clip QA no longer runs Whisper.
+- **Resume interrupted voice generation.** Balanced training saves accepted clips and resumes from the checkpoint. Refills keep voices in their intended age group.
+- **Community training quality reports.** Published jobs can include per-model results for the wake detectors and wake boundary.
+- **Live model results.** The word workspace shows available detector quality and calibration metrics from the published bundle, including when no local run is linked.
+- **Automatic community job cleanup.** The worker reclaims local job storage after publication is verified and the request is closed. Jobs still awaiting publication or closeout remain available for recovery.

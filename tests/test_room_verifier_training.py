@@ -97,6 +97,7 @@ class RoomVerifierTrainingTests(unittest.TestCase):
         inventory = set(phone_table())
         self.assertEqual(phoneme_tokens("h ˈeɪ tˈeɪɾɚ", inventory), ("h", "eɪ", "t", "eɪ", "d", "ɚ"))
         self.assertEqual(phoneme_tokens("t͡ʃuːz", inventory), ("t͡ʃ", "u", "z"))
+        self.assertEqual(phoneme_tokens("hˈeɪ nˈiːʲoʊ", inventory), ("h", "eɪ", "n", "i", "oʊ"))
         with self.assertRaises(ValueError):
             phoneme_tokens("ʀ", inventory)
 

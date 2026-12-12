@@ -1,6 +1,5 @@
 import importlib.util
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,19 +45,22 @@ class KaldiTTSQATests(unittest.TestCase):
         self.assertIsNone(qa.trailing_speech_start(target, [*phrase, ("f_t", .6, .66)]))
         self.assertEqual(qa.trailing_speech_start(target, [*phrase, ("f_oʊ", .72, 1.14)]), .60)
 
-    def test_spelling_recovery_preserves_onset_and_ending(self):
-        pronunciations = {"nio": ("n", "i", "oʊ"), "nioh": ("n", "ɪ", "oʊ"),
-                          "neil": ("n", "i", "l"), "leo": ("l", "i", "oʊ")}
-        checker = qa.PhraseQA.__new__(qa.PhraseQA)
-        checker.target = ("neo",)
-        checker.words = {"neo": ("n ˈi oʊ",)}
-        checker.phonemizer = SimpleNamespace(tokens=pronunciations.__getitem__)
-        checker.phoneme_cache = {}
-        self.assertTrue(checker.confirms_spelling("Nio"))
-        self.assertTrue(checker.confirms_spelling("Nioh!"))
-        self.assertFalse(checker.confirms_spelling("Neil"))
-        self.assertFalse(checker.confirms_spelling("Leo"))
-        self.assertFalse(checker.confirms_spelling("Neo Neo"))
+    def test_opening_repeat_requires_two_distinct_words_and_an_acoustic_margin(self):
+        target = ("oh", "amelya")
+        alignment = [("oh", .09, .24), ("oh", .30, .42), ("amelya", .45, .79)]
+        self.assertEqual(
+            qa.opening_repeat_verdict(target, 41.1, 40, alignment),
+            (False, "repeated_opening", "oh oh amelya"),
+        )
+        self.assertIsNone(qa.opening_repeat_verdict(target, 40.5, 40, alignment))
+        self.assertIsNone(qa.opening_repeat_verdict(target, 42, 40, alignment[1:]))
+        clipped = [("oh", .09, .15), ("oh", .15, .21), ("amelya", .24, .65)]
+        self.assertIsNone(qa.opening_repeat_verdict(target, 42, 40, clipped))
+
+    def test_opening_alternatives_preserve_intended_repetitions_and_one_word_targets(self):
+        self.assertIn(("hey", "hey", "neo"), qa.opening_repeat_chains(("hey", "neo")))
+        self.assertEqual(qa.opening_repeat_chains(("hey", "hey", "neo")), ())
+        self.assertEqual(qa.opening_repeat_chains(("neo",)), ())
 
 
 if __name__ == "__main__":

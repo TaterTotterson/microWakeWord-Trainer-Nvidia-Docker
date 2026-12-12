@@ -324,7 +324,7 @@ repo = Path(sys.argv[1]).resolve()
 catalog_dir = PurePosixPath(sys.argv[2])
 suffixes = (
     ".wake-bundle.json", ".esphome.json", ".boundary.tflite",
-    ".nww.cnn.onnx", ".nww.gru.onnx", ".oww.onnx", ".tflite", ".verifier.json",
+    ".nww.cnn.onnx", ".nww.gru.onnx", ".oww.onnx", ".tflite", ".verifier.json", ".quality.json",
 )
 
 
@@ -367,8 +367,8 @@ def resolve():
         for word in sorted(words):
             for suffix in suffixes:
                 path = catalog_dir / f"{word}{suffix}"
-                if suffix == ".verifier.json" and not git("ls-tree", "MERGE_HEAD", "--", str(path)):
-                    # Remove the losing verifier if the published bundle has none.
+                if suffix in {".verifier.json", ".quality.json"} and not git("ls-tree", "MERGE_HEAD", "--", str(path)):
+                    # Remove optional files absent from the winning package.
                     if git("ls-tree", "HEAD", "--", str(path)):
                         paths.append(str(path))
                     continue
@@ -636,6 +636,18 @@ recover_catalog_package() {
     if [[ -f "${base}.verifier.json" ]] && python3 -c \
         'import json, sys; sys.exit("wake_verifier" not in json.load(open(sys.argv[1])))' "${base}.wake-bundle.json"; then
       files+=("${base}.verifier.json")
+    fi
+    if [[ -f "${base}.quality.json" ]] && python3 - "${base}.wake-bundle.json" <<'PYTHON'
+from pathlib import Path
+import sys
+
+from scripts import generate_wake_word_manifest as catalog
+
+read_quality = getattr(catalog, "read_training_quality", None)
+raise SystemExit(0 if read_quality and read_quality(Path(sys.argv[1]).resolve()) else 1)
+PYTHON
+    then
+      files+=("${base}.quality.json")
     fi
     git add -- "${files[@]}" wake_word_manifest.json
     if ! git diff --cached --quiet; then
