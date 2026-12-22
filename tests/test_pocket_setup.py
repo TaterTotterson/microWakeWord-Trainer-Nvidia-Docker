@@ -109,6 +109,33 @@ class PocketSetupTests(unittest.TestCase):
         self.assertEqual(self.setup.status()["stage"], "needs_agreement")
         self.assertFalse(self.setup.status()["ready"])
 
+    def test_failed_runtime_setup_reports_package_problem_before_model_download(self):
+        with patch.object(self.setup, "_command", return_value=1) as command:
+            self.setup.start("check", "en")
+            self.setup.thread.join(timeout=2)
+        command.assert_called_once()
+        self.assertEqual(self.setup.status()["stage"], "error")
+        self.assertIn("Python packages", self.setup.status()["message"])
+
+    def test_worker_distinguishes_tokenizer_and_network_errors_without_exposing_details(self):
+        for error, expected in [
+            (AttributeError("private", name="get_vocab_size"), "tokenizer"),
+            (ImportError("private"), "dependencies"),
+            (TimeoutError("private"), "internet connection"),
+            (RuntimeError("private"), "Please try again"),
+        ]:
+            output = io.StringIO()
+            with self.subTest(error=error), patch("sys.argv", ["worker", "--action=check", "--marker=test"]), \
+                    patch.object(worker, "prepare", side_effect=error), patch.object(worker.os, "umask"), \
+                    patch.object(worker.logging, "basicConfig"), contextlib.redirect_stdout(output):
+                self.assertEqual(worker.main(), 1)
+                event = json.loads(output.getvalue())
+                self.assertEqual(event["stage"], "error")
+                self.assertIn(expected, event["message"])
+                self.assertNotIn("private", output.getvalue())
+                if not isinstance(error, TimeoutError):
+                    self.assertNotIn("internet", event["message"])
+
     def test_success_requires_a_verified_cache_marker(self):
         with patch.object(self.setup, "_command", return_value=0):
             self.setup.start("check", "en")

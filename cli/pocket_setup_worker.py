@@ -130,9 +130,16 @@ def main() -> int:
         # HTTP errors may contain credential-bearing URLs. Keep raw exception
         # text out of both browser state and training logs.
         name = type(error).__name__
-        message = ("Sign-in was not completed or its code expired. Connect again to retry."
-                   if name in {"DeviceCodeError", "OAuthError"} else
-                   "Pocket setup could not finish. Check your internet connection and try again.")
+        if name in {"DeviceCodeError", "OAuthError"}:
+            message = "Sign-in was not completed or its code expired. Connect again to retry."
+        elif isinstance(error, AttributeError) and error.name == "get_vocab_size":
+            message = "Pocket's tokenizer is incompatible. Retry setup to repair it."
+        elif isinstance(error, (ImportError, AttributeError)):
+            message = "Pocket could not load its software dependencies. Update the trainer and retry setup."
+        elif isinstance(error, (ConnectionError, TimeoutError)) or name in {"ConnectError", "ConnectTimeout", "ReadTimeout"}:
+            message = "Pocket could not reach Hugging Face. Check your internet connection and try again."
+        else:
+            message = "Pocket setup could not finish. Please try again."
         emit("error", message)
         return 1
 

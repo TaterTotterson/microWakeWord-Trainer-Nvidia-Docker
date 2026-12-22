@@ -103,10 +103,11 @@ class PiperPocketModeTests(unittest.TestCase):
             (root / 'child-voices/ATTRIBUTION.txt').write_text('Fixture credits')
             pool = dict(version='test', identity='test', sources={}, speaker_counts={}, age_group_speakers={})
             calls = []
-            def accept(engine, group, kind, count, prefix, accepted):
+            def accept(engine, group, kind, count, prefix, accepted, *, refill=False):
+                self.assertEqual(refill, prefix.startswith('refill'))
                 calls.append((engine, group, kind, prefix))
                 # Force every initial Pocket batch to need a refill.
-                if engine == 'pocket' and prefix.startswith('main'):
+                if engine == 'pocket' and not refill:
                     return 0
                 for index in range(count):
                     destination = instance.final_dir / f'{len(accepted)}.wav'

@@ -211,7 +211,11 @@ class PocketSetup:
         try:
             code = self._command(["/bin/bash", str(self.root / "cli/setup_modern_tts_envs"),
                                   "--engine=pocket", f"--data-dir={self.data}"])
-            if code == 0 and not self.cancelled.is_set():
+            if code != 0:
+                self.event({"stage": "error",
+                            "message": "Pocket could not install or verify its Python packages. "
+                                       "Check available disk space and package downloads, then retry setup."})
+            elif not self.cancelled.is_set():
                 code = self._command([str(self.data / "tts-envs/pocket/bin/python"),
                                       str(self.root / "cli/pocket_setup_worker.py"),
                                       "--action", action, "--language", language,

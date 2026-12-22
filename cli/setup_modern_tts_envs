@@ -37,6 +37,7 @@ case "${ENGINE}" in
     pocket)
         TORCH_VERSION="2.9.1"
         PACKAGE_SPEC="pocket-tts==4.0.1"
+        POCKET_TOKENIZERS="tokenizers==0.23.3"
         IMPORT_NAME="pocket_tts"
         STACK_ID="${STACK_VERSION}:pocket-tts-4.0.1:torch-${TORCH_VERSION}:cpu:hub-2.5.0-device-login"
         GPU=false
@@ -69,8 +70,10 @@ importlib.import_module(sys.argv[1])
 if sys.argv[1] == "pocket_tts":
     from importlib.metadata import version
     import soundfile
+    from tokenizers import Tokenizer
     from huggingface_hub.utils._oauth_device import request_device_code, poll_device_token
     from huggingface_hub._login import _save_oauth_token
+    assert callable(Tokenizer.get_vocab_size)
     assert version("huggingface_hub") == "2.5.0"
     assert version("pocket-tts") == "4.0.1"
     assert torch.__version__.split("+")[0] == "2.9.1"
@@ -93,6 +96,12 @@ report_runtime_failure() {
 }
 
 if stack_is_installed; then
+    # Pocket 4.0.1 imports successfully with tokenizers 1.0 but cannot load a model.
+    # Repair just that package and keep compatible environments usable offline.
+    if [[ "${ENGINE}" == "pocket" ]] && ! "${VENV}/bin/python" -c 'from tokenizers import Tokenizer; Tokenizer.get_vocab_size' 2>/dev/null; then
+        echo "→ Repairing Pocket's tokenizer (${POCKET_TOKENIZERS})"
+        "${VENV}/bin/python" -m pip install --no-deps --force-reinstall "${POCKET_TOKENIZERS}"
+    fi
     if runtime_ready; then
         echo "✅ Reusing ${ENGINE} TTS environment: ${VENV}"
         exit 0
@@ -125,10 +134,10 @@ else
 fi
 
 echo "→ Installing ${PACKAGE_SPEC}"
-"${PY}" -m pip install "${PACKAGE_SPEC}" soundfile
 if [ "${ENGINE}" = "pocket" ]; then
-    "${PY}" -m pip install "huggingface_hub==2.5.0"
+    "${PY}" -m pip install "${PACKAGE_SPEC}" "${POCKET_TOKENIZERS}" "huggingface_hub==2.5.0" soundfile
 else
+    "${PY}" -m pip install "${PACKAGE_SPEC}" soundfile
     "${PY}" -m pip install "huggingface_hub[hf_xet]"
 fi
 

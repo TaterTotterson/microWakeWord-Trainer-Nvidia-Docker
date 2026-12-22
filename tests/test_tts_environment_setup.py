@@ -31,7 +31,12 @@ if sys.argv[1:3] == ['-m', 'venv']:
     (destination/'bin/python').symlink_to(pathlib.Path(__file__).resolve())
     with log.open('a') as stream: stream.write('venv\\n')
 elif sys.argv[1:3] == ['-m', 'pip']:
-    with log.open('a') as stream: stream.write('pip\\n')
+    with log.open('a') as stream: stream.write(' '.join(sys.argv[2:])+'\\n')
+    if 'tokenizers==0.23.3' in sys.argv:
+        if os.environ.get('FAKE_PIP_FAILURE'): raise SystemExit(1)
+        (log.parent/'modules/tokenizers.py').write_text('class Tokenizer: get_vocab_size = lambda self: 1')
+elif sys.argv[1] == '-c':
+    exec(sys.argv[2])
 else:
     if len(sys.argv) > 2 and sys.argv[2] == 'pocket_tts': raise SystemExit(0)
     sys.argv = sys.argv[1:]
@@ -114,6 +119,27 @@ cuda = SimpleNamespace(is_available=lambda: False)
             self.assertEqual(count.count('venv\n'), 1)
             self.assertEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
             self.assertEqual((root/'installs.log').read_text(), count)
+
+    def test_pocket_pins_and_repairs_only_the_tokenizer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env, command = self.fixture(root)
+            command[2] = '--engine=pocket'
+            log = root/'installs.log'
+            subprocess.run(command, env=env, capture_output=True, check=True)
+            self.assertIn('tokenizers==0.23.3', log.read_text())
+            (root/'modules/tokenizers.py').write_text('class Tokenizer: pass')
+            marker = root/'data/tts-envs/pocket/keep'
+            marker.touch()
+            log.write_text('')
+            failure = subprocess.run(command, env={**env, 'FAKE_PIP_FAILURE': '1'}, capture_output=True)
+            self.assertNotEqual(failure.returncode, 0)
+            self.assertTrue(marker.exists())
+            log.write_text('')
+            for _ in range(2):
+                subprocess.run(command, env=env, capture_output=True, check=True)
+            self.assertTrue(marker.exists())
+            self.assertEqual(log.read_text().splitlines(), ['pip install --no-deps --force-reinstall tokenizers==0.23.3'])
 
     def test_failed_provider_setup_runs_once_per_training_run(self):
         with tempfile.TemporaryDirectory() as temporary:

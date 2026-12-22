@@ -1,5 +1,3 @@
-- **Faster checks for generated speech.** Acoustic checks filter static and silence. Kaldi checks English clips for repeated openings and full phrases, and generated-clip QA no longer runs Whisper.
-- **Resume interrupted voice generation.** Balanced training saves accepted clips and resumes from the checkpoint. Refills keep voices in their intended age group.
-- **Community training quality reports.** Published jobs can include per-model results for the wake detectors and wake boundary.
-- **Live model results.** The word workspace shows available detector quality and calibration metrics from the published bundle, including when no local run is linked.
-- **Automatic community job cleanup.** The worker reclaims local job storage after publication is verified and the request is closed. Jobs still awaiting publication or closeout remain available for recovery.
+- **Pocket setup works again on fresh installs.** Pocket TTS 4.0.1 now installs with `tokenizers` 0.23.3. Version 1.0 removed a function Pocket uses to load the voice model.
+- **Automatic repair.** If setup failed, retry **Check and download** after updating. Setup and speech generation can replace an incompatible tokenizer without rebuilding the environment or deleting downloaded models, sign-in details, or training progress.
+- **Clearer setup errors.** Pocket now distinguishes dependency problems from connection failures.
